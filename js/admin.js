@@ -12,7 +12,7 @@ import { mountKid } from './kid.js';
 const EMOJIS = ['🤸', '🎨', '🧗', '🏊', '🎹', '⚽', '🥋', '🩰', '🎻', '📚', '🚴', '🏃', '🎤', '🧩', '🎾', '🏀'];
 const SECTION_TITLE = {
   today: '오늘', records: '기록', date: '기록 고치기', acts: '활동', actEdit: '활동 고치기',
-  more: '더보기', rest: '쉬는 날', badges: '배지', stickers: '칭찬 스티커', rewards: '보상',
+  rest: '쉬는 날', badges: '배지', stickers: '칭찬 스티커', rewards: '보상',
   preview: '아이 화면 미리보기', settings: '설정',
 };
 
@@ -45,18 +45,32 @@ export function mountAdmin(root, db, { onReset, onSwitchRole } = {}) {
   });
   const updAct = (act, patch) => db.set('activities', act.id, { ...db.get('activities', act.id), ...patch });
 
+  // ---------- 접었다 펴는 칸 (화면을 짧게 쓰려고) ----------
+  const foldPanel = (title, key, ...kids) => {
+    const d = el('details', { class: 'panel fold', ontoggle: () => { state[key] = d.open; } }, el('summary', {}, title), ...kids);
+    if (state[key]) d.open = true;
+    return d;
+  };
+  const foldBox = (title, key, ...kids) => {
+    const d = el('details', { class: 'fold-box', ontoggle: () => { state[key] = d.open; } }, el('summary', {}, title), ...kids);
+    if (state[key]) d.open = true;
+    return d;
+  };
+
   // ---------- 스티커 주기 ----------
-  function giveSticker(date) {
+  function giveSticker(date, folded = false) {
     const note = el('input', { type: 'text', class: 'f-in', placeholder: '한마디 (선택)', value: state.stickerNote, onchange: (e) => { state.stickerNote = e.target.value.trim(); } });
-    return section('⭐ 칭찬 스티커 주기',
+    const kids = [
       el('div', { class: 'opts' }, L.STICKER_SHAPES.map((s) =>
-        el('button', { class: `opt${state.stickerShape === s ? ' on' : ''}`, onclick: () => { state.stickerShape = s; render(); } }, s))),
+        el('button', { class: 'opt' + (state.stickerShape === s ? ' on' : ''), onclick: () => { state.stickerShape = s; render(); } }, s))),
       note,
-      btn(`${dateLabel(date)}에 붙이기`, () => {
+      btn(dateLabel(date) + '에 붙이기', () => {
         db.set('stickers', uid(), { shape: state.stickerShape, date, note: note.value.trim() || null, createdAt: Date.now(), seenAt: null });
         state.stickerNote = '';
         toast('스티커를 붙였어요. 아이 화면에서 축하해요');
-      }, 'primary big'));
+      }, 'primary big'),
+    ];
+    return folded ? foldPanel('⭐ 칭찬 스티커 주기', 'giveOpen', ...kids) : section('⭐ 칭찬 스티커 주기', ...kids);
   }
 
   // ---------- 숙제 (관리자가 "숙제 있음"을 체크하면 아이 화면에 숙제 칸이 생긴다) ----------
@@ -88,7 +102,8 @@ export function mountAdmin(root, db, { onReset, onSwitchRole } = {}) {
         ...ctrls);
     });
     if (!rows.length) return null;
-    return section('📚 숙제',
+    const active = L.activities(db).filter((a) => { const h = db.get('homework', a.id); return h && !L.homeworkDone(h); }).length;
+    return foldPanel('📚 숙제' + (active ? ' · 진행 중 ' + active : ''), 'hwOpen',
       el('div', { class: 'hint' }, '"숙제 있음"을 누르면 아이 화면에 숙제 칸이 생겨요. 횟수가 1이면 한 번 체크, 10이면 연습할 때마다 한 칸씩 체크해요.'),
       ...rows);
   }
@@ -107,10 +122,10 @@ export function mountAdmin(root, db, { onReset, onSwitchRole } = {}) {
       toast('스티커를 줬어요. 아이 화면에서 축하해요');
     };
     return section('⭐ 스티커를 부탁했어요',
-      el('div', { class: 'hint' }, '승인하면 오늘 날짜로 스티커가 붙어요. 모양과 칭찬 한마디를 정해요.'),
-      el('div', { class: 'opts' }, L.STICKER_SHAPES.map((s) =>
-        el('button', { class: `opt${state.stickerShape === s ? ' on' : ''}`, onclick: () => { state.stickerShape = s; render(); } }, s))),
-      praise,
+      foldBox('모양·칭찬 바꾸기 (' + state.stickerShape + ')', 'reqOpen',
+        el('div', { class: 'opts' }, L.STICKER_SHAPES.map((s) =>
+          el('button', { class: 'opt' + (state.stickerShape === s ? ' on' : ''), onclick: () => { state.stickerShape = s; render(); } }, s))),
+        praise),
       ...reqs.map((r) => el('div', { class: 'claim' },
         el('span', { class: 'reward-pic' }, '🙋'),
         el('span', { class: 'reward-name' }, '스티커 부탁',
@@ -199,6 +214,11 @@ export function mountAdmin(root, db, { onReset, onSwitchRole } = {}) {
     const sum = L.stickerSummary(db);
     const pend = db.list('claims').filter((c) => c.status === 'pending');
     const parts = [];
+    // 한눈에 보는 요약은 맨 위에, 확인할 일(부탁·보상)은 그 아래에
+    parts.push(el('div', { class: 'sum-row' },
+      el('div', { class: 'sum' }, el('b', {}, sum.earned), '받은 스티커'),
+      el('div', { class: 'sum' }, el('b', {}, sum.available), '쓸 수 있는'),
+      el('div', { class: 'sum' }, el('b', {}, db.list('badges').filter((b) => !b.revoked).length), '배지')));
     const reqs = requestCards(today);
     if (reqs) parts.push(reqs);
     if (pend.length) parts.push(section('🎁 보상을 기다려요', ...pend.map((c) => claimCard(c))));
@@ -209,21 +229,16 @@ export function mountAdmin(root, db, { onReset, onSwitchRole } = {}) {
       if (!sched && !(log && log.done != null)) continue;
       const st = !log || log.done == null ? '아직' : log.done ? '했어요' : '안 했어요';
       list.append(el('button', {
-        class: `task ${!log || log.done == null ? 'none' : log.done ? 'done' : 'skip'}`, style: { '--ac': a.color || '#8a6ce0' },
+        class: 'task ' + (!log || log.done == null ? 'none' : log.done ? 'done' : 'skip'), style: { '--ac': a.color || '#8a6ce0' },
         onclick: () => go({ name: 'date', date: today, actId: a.id }),
       }, el('span', { class: 'task-ico' }, a.icon), el('span', { class: 'task-name' }, a.name),
       el('span', { class: 'task-state' }, log && log.done === true && log.fun ? face(log.fun, 28) : null, st)));
     }
     if (!list.children.length) list.append(el('div', { class: 'empty-note' }, '오늘은 정해진 활동이 없어요'));
-    parts.push(section(`오늘 · ${dateLabel(today)}`, list,
-      btn('다른 날 기록 고치기', () => setRoot('records'), 'big')));
+    parts.push(section('오늘 · ' + dateLabel(today), list,
+      btn('다른 날 기록 고치기', () => setRoot('records'))));
     parts.push(homeworkSection());
-    parts.push(section('내 아이 요약',
-      el('div', { class: 'sum-row' },
-        el('div', { class: 'sum' }, el('b', {}, sum.earned), '받은 스티커'),
-        el('div', { class: 'sum' }, el('b', {}, sum.available), '쓸 수 있는'),
-        el('div', { class: 'sum' }, el('b', {}, db.list('badges').filter((b) => !b.revoked).length), '배지'))));
-    parts.push(giveSticker(today));
+    parts.push(giveSticker(today, true));
     return el('div', { class: 'stack' }, ...parts);
   }
 
@@ -532,14 +547,6 @@ export function mountAdmin(root, db, { onReset, onSwitchRole } = {}) {
     return el('div', { class: 'stack' }, ...parts);
   }
 
-  function moreView() {
-    const item = (icon, label, name) => el('button', { class: 'menu-item', onclick: () => go({ name }) },
-      el('span', { class: 'task-ico' }, icon), el('span', {}, label), el('span', { class: 'chev' }, '›'));
-    return el('div', { class: 'stack' },
-      item('🌙', '쉬는 날', 'rest'), item('🏅', '배지', 'badges'), item('⭐', '칭찬 스티커', 'stickers'),
-      item('🎁', '보상', 'rewards'), item('👀', '아이 화면 미리보기', 'preview'), item('⚙️', '설정 · QR', 'settings'));
-  }
-
   // ---------- 그리기 ----------
   function stopPreview() { if (previewHandle) { previewHandle.destroy(); previewHandle = null; } }
 
@@ -565,7 +572,6 @@ export function mountAdmin(root, db, { onReset, onSwitchRole } = {}) {
       case 'date': body = dateView(v, today); break;
       case 'acts': body = actsView(); break;
       case 'actEdit': body = actEditView(v); break;
-      case 'more': body = moreView(); break;
       case 'rest': body = restView(today); break;
       case 'badges': body = badgesView(); break;
       case 'stickers': body = stickersView(today); break;
@@ -581,14 +587,15 @@ export function mountAdmin(root, db, { onReset, onSwitchRole } = {}) {
     }, el('span', { class: 'nav-ico' }, icon), label, name === 'today' && todo ? el('span', { class: 'nav-badge' }, todo) : null);
 
     clear(root);
-    root.append(el('div', { class: 'admin' },
+    root.append(el('div', { class: 'admin' + (v.name === 'preview' ? '' : ' compact') },
       el('header', { class: 'a-head' },
         state.stack.length > 1 ? btn('‹', back, 'icon') : el('span', { class: 'a-logo' }, '🚀'),
         el('h1', {}, SECTION_TITLE[v.name] || ''),
         el('span', { class: 'a-sub' }, db.mode === 'local' ? '체험 모드' : '')),
       el('main', { class: 'a-main', dataset: { view: v.name } }, body),
       el('nav', { class: 'a-nav' },
-        navItem('today', '🏠', '오늘'), navItem('records', '📅', '기록'), navItem('acts', '🧩', '활동'), navItem('more', '⋯', '더보기'))));
+        navItem('today', '🏠', '오늘'), navItem('records', '📅', '기록'), navItem('acts', '🧩', '활동'), navItem('rest', '🌙', '쉬는날'), navItem('badges', '🏅', '배지'),
+        navItem('stickers', '⭐', '스티커'), navItem('rewards', '🎁', '보상'), navItem('preview', '👀', '미리보기'), navItem('settings', '⚙️', '설정'))));
     const m = root.querySelector('.a-main');
     if (sameView) m.scrollTop = scroll;
 
