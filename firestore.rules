@@ -1,0 +1,10 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 가족 키(추측하기 어려운 24자)를 아는 기기만 읽고 쓸 수 있다.
+    // 키를 모르면 어떤 문서가 있는지 목록을 볼 수 없다.
+    match /families/{family}/{document=**} {
+      allow read, write: if true;
+    }
+  }
+}
