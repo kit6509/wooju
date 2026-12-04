@@ -1,0 +1,244 @@
+// 화면과 상관없는 계산: 활동, 쉬는 날, 레벨, 배지, 스티커, 통계.
+// DOM을 쓰지 않으므로 Node에서도 테스트할 수 있다.
+import { addDays, dow, monthOf, addMonths } from './util.js';
+
+// 참여 배지를 주는 기본 횟수 (활동마다 관리자가 바꿀 수 있다)
+export const DEFAULT_ATTEND_EVERY = 5;
+
+// 아이가 스티커를 부탁하는 사람 이름 기본값 (관리자가 바꿀 수 있다)
+export const DEFAULT_STICKER_PARENT = '아빠';
+
+// 칭찬스티커판 칸 수 기본값 (관리자가 바꿀 수 있다)
+export const DEFAULT_BOARD_SIZE = 50;
+// 색깔 배지 기본 간격 (문제 5개마다 그 색 배지 1개). 레벨은 배지를 받은 가장 어려운 색이다.
+export const DEFAULT_CLIMB_EVERY = 5;
+
+export const FACES = [
+  { v: 1, name: '싫었어' },
+  { v: 2, name: '별로였어' },
+  { v: 3, name: '그냥 그랬어' },
+  { v: 4, name: '재밌었어' },
+  { v: 5, name: '최고였어' },
+];
+export const SKIPS = [
+  { id: 'rest', name: '쉬는 날', icon: '🌙' },
+  { id: 'sick', name: '아팠어요', icon: '🤒' },
+  { id: 'skip', name: '그냥 안 했어요', icon: '🙅' },
+];
+export const DEFAULT_COLORS = [
+  { id: 'white', name: '흰색', hex: '#FFFFFF', order: 1 },
+  { id: 'orange', name: '주황', hex: '#FF8A00', order: 2 },
+  { id: 'yellow', name: '노랑', hex: '#FFD400', order: 3 },
+  { id: 'green', name: '초록', hex: '#2DB84D', order: 4 },
+];
+export const STICKER_SHAPES = ['⭐', '❤️', '👑', '🌈', '🦄', '🍀', '🎀', '🌸'];
+
+export const logId = (date, actId) => `${date}_${actId}`;
+const byOrder = (a, b) => (a.order ?? 0) - (b.order ?? 0);
+
+export function activities(db, { hidden = false } = {}) {
+  return db.list('activities').filter((a) => hidden || a.status !== 'hidden').sort(byOrder);
+}
+export const visibleColors = (act) => (act.colors || []).filter((c) => !c.hidden).sort(byOrder);
+export const logsOf = (db, actId) => db.list('logs').filter((l) => l.activityId === actId);
+export const climbSum = (log) => Object.values(log.climbs || {}).reduce((a, b) => a + (+b || 0), 0);
+export const isScheduled = (act, date) => (act.days || []).includes(dow(date));
+
+export function isRest(db, date, actId) {
+  return db.list('restDays').some((r) =>
+    r.from <= date && date <= r.to &&
+    (r.activityIds === 'all' || (Array.isArray(r.activityIds) && r.activityIds.includes(actId))));
+}
+
+// 아이는 오늘과 어제만 고칠 수 있고, 관리자는 모든 날짜를 고칠 수 있다 (미래 제외 안 함)
+export function canEditDate(role, date, today) {
+  if (role === 'admin') return true;
+  return date <= today && date >= addDays(today, -1);
+}
+
+// ---- 클라이밍 ----
+export function climbTotals(db, act) {
+  const t = {};
+  for (const l of logsOf(db, act.id)) {
+    for (const [k, v] of Object.entries(l.climbs || {})) t[k] = (t[k] || 0) + (+v || 0);
+  }
+  return t;
+}
+// 현재 레벨 = 지금까지 푼 문제 중 가장 어려운 색 (아무것도 안 풀었으면 첫 색)
+// 색깔 배지 개수(색마다)를 받아, 배지를 하나라도 받은 가장 어려운 색을 레벨로 한다
+export function colorBadgeTotals(db, act) {
+  const out = {};
+  for (const c of visibleColors(act)) out[c.id] = badgeCount(db, 'climbColor', act.id, c.id);
+  return out;
+}
+export function levelIndex(act, totals) {
+  let idx = 0;
+  visibleColors(act).forEach((c, i) => { if ((totals[c.id] || 0) > 0) idx = i; });
+  return idx;
+}
+export function climbFirstDates(db, act) {
+  const first = {};
+  for (const l of logsOf(db, act.id).sort((a, b) => a.date.localeCompare(b.date))) {
+    for (const [k, v] of Object.entries(l.climbs || {})) if (v > 0 && !first[k]) first[k] = l.date;
+  }
+  return first;
+}
+export function climbMonthly(db, act) {
+  const m = {};
+  const vis = visibleColors(act);
+  for (const l of logsOf(db, act.id)) {
+    const ym = monthOf(l.date);
+    m[ym] = m[ym] || { totals: {}, sum: 0 };
+    for (const [k, v] of Object.entries(l.climbs || {})) {
+      m[ym].totals[k] = (m[ym].totals[k] || 0) + (+v || 0);
+      m[ym].sum += +v || 0;
+    }
+  }
+  for (const ym of Object.keys(m)) {
+    let hi = -1;
+    vis.forEach((c, i) => { if ((m[ym].totals[c.id] || 0) > 0) hi = i; });
+    m[ym].highest = hi;
+  }
+  return m;
+}
+
+// ---- 배지 ----
+// 참여 배지: 활동을 "했어요"로 기록한 날 수 5번(기본)마다 1개
+// 색깔 배지: 클라이밍에서 같은 색을 누적 10개 풀 때마다 1개
+export function entitledBadges(db) {
+  const out = [];
+  for (const act of db.list('activities')) {
+    const every = Math.max(1, +act.badgeEvery || DEFAULT_ATTEND_EVERY);
+    const attend = logsOf(db, act.id).filter((l) => l.done === true).length;
+    for (let n = 1; n <= Math.floor(attend / every); n++) {
+      out.push({ id: `attend_${act.id}_${n}`, kind: 'attend', actId: act.id, key: act.id, n });
+    }
+    if (act.kind === 'climbing') {
+      const per = Math.max(1, +act.badgeCount || DEFAULT_CLIMB_EVERY);
+      const totals = climbTotals(db, act);
+      for (const c of act.colors || []) {
+        for (let n = 1; n <= Math.floor((totals[c.id] || 0) / per); n++) {
+          out.push({ id: `climbColor_${act.id}_${c.id}_${n}`, kind: 'climbColor', actId: act.id, key: c.id, n });
+        }
+      }
+    }
+  }
+  return out;
+}
+// 새로 받을 배지를 만든다. 이미 있는 배지(회수한 것 포함)는 다시 만들지 않는다.
+export function ensureBadges(db, today) {
+  for (const b of entitledBadges(db)) {
+    if (!db.get('badges', b.id)) db.set('badges', b.id, { ...b, achievedOn: today, seenAt: null, revoked: false });
+  }
+}
+export function badgeList(db, kind, actId, key) {
+  return db.list('badges')
+    .filter((b) => !b.revoked && b.kind === kind && b.actId === actId && (kind === 'attend' || b.key === key))
+    .sort((a, b) => a.n - b.n);
+}
+export const badgeCount = (db, kind, actId, key) => badgeList(db, kind, actId, key).length;
+
+// 칭찬스티커판: 받은 순서대로 칸을 채우고, 칸이 다 차면 다음 판으로 넘어간다.
+export function stickerBoard(db) {
+  const main = db.get('settings', 'main') || {};
+  const size = Math.min(200, Math.max(5, Math.floor(+main.stickerBoardSize) || DEFAULT_BOARD_SIZE));
+  const all = db.list('stickers').sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0) || (a.date || '').localeCompare(b.date || ''));
+  const total = all.length;
+  const index = total === 0 ? 0 : Math.floor((total - 1) / size);
+  return { size, total, index, completed: index + (total > 0 && total % size === 0 ? 1 : 0), filled: all.slice(index * size, (index + 1) * size) };
+}
+
+// ---- 이번 주 모두 완료 ----
+// 한 주는 월요일부터 일요일까지. 활동마다 그 주에 정해진 요일 수만큼 "했어요"가 있어야 한다.
+// 관리자가 정한 쉬는 날, 아이가 "쉬는 날"로 고른 날은 빼 준다. 아팠어요/그냥 안 했어요는 빼 주지 않는다.
+export function weekStart(date) {
+  const d = dow(date);
+  return addDays(date, d === 0 ? -6 : 1 - d);
+}
+export function weekStatus(db, monday) {
+  const dates = Array.from({ length: 7 }, (_, i) => addDays(monday, i));
+  const acts = [];
+  for (const act of activities(db)) {
+    const sched = dates.filter((d) => isScheduled(act, d));
+    if (!sched.length) continue;
+    const excused = sched.filter((d) => {
+      const log = db.get('logs', logId(d, act.id));
+      return isRest(db, d, act.id) || (log && log.done === false && log.skipReason === 'rest');
+    }).length;
+    const required = sched.length - excused;
+    const done = dates.filter((d) => (db.get('logs', logId(d, act.id)) || {}).done === true).length;
+    acts.push({ act, required, done: Math.min(done, required) });
+  }
+  const need = acts.filter((a) => a.required > 0);
+  const total = need.reduce((s, a) => s + a.required, 0);
+  const got = need.reduce((s, a) => s + a.done, 0);
+  return { monday, acts: need, total, got, complete: need.length > 0 && got >= total };
+}
+
+// ---- 숙제 ----
+// 활동마다 지금 숙제 한 건: homework/{활동id} = { activityId, target(해야 하는 횟수), count(한 횟수), createdAt, doneAt, seenAt }
+// 몬테소리처럼 한 번 하면 끝나는 숙제는 target 1, 피아노 연습처럼 여러 번 하는 숙제는 target 10.
+export const HOMEWORK_MAX = 30;
+export const homeworkTimes = (act) =>
+  Math.min(HOMEWORK_MAX, Math.max(1, Math.floor(+act.homeworkTimes) || (act.id === 'piano' ? 10 : 1)));
+export const newHomework = (act, target, now) =>
+  ({ activityId: act.id, target: Math.min(HOMEWORK_MAX, Math.max(1, Math.floor(+target) || 1)), count: 0, createdAt: now, doneAt: null, seenAt: null });
+export const homeworkDone = (hw) => !!hw && hw.count >= hw.target;
+// 한 번 체크(+1)하거나 취소(-1)한 뒤의 숙제. 다 채우면 doneAt이 생기고, 다시 줄이면 축하를 다시 볼 수 있게 지운다.
+export function homeworkStep(hw, delta, now) {
+  const count = Math.min(hw.target, Math.max(0, (hw.count || 0) + delta));
+  const done = count >= hw.target;
+  return { ...hw, count, doneAt: done ? (hw.doneAt || now) : null, seenAt: done ? (hw.seenAt || null) : null };
+}
+
+// ---- 칭찬스티커와 보상 ----
+// 아빠 확인을 기다리는 보상이 쓰려고 잡아 둔 스티커 수 (요청 중에 다른 보상을 또 고르지 못하게 한다)
+export function pendingCost(db) {
+  return db.list('claims').filter((c) => c.status === 'pending').reduce((s, c) => s + (+c.cost || 0), 0);
+}
+export function stickerSummary(db) {
+  const earned = db.list('stickers').length;
+  const spent = db.list('claims').filter((c) => c.status === 'given').reduce((s, c) => s + (+c.cost || 0), 0);
+  // 아빠 확인을 기다리는 보상은 쓸 수 있는 스티커에서 미리 뺀다 (중복 요청 방지)
+  return { earned, spent, available: Math.max(0, earned - spent - pendingCost(db)) };
+}
+
+// ---- 통계 ----
+export const doneLogs = (logs) => logs.filter((l) => l.done === true);
+export function monthlyCounts(logs, months) {
+  return months.map((ym) => ({ ym, count: doneLogs(logs).filter((l) => monthOf(l.date) === ym).length }));
+}
+export function funCounts(logs) {
+  const c = [0, 0, 0, 0, 0];
+  for (const l of doneLogs(logs)) if (l.fun >= 1 && l.fun <= 5) c[l.fun - 1]++;
+  return c;
+}
+export function bestFunMonth(logs) {
+  const m = {};
+  for (const l of doneLogs(logs)) {
+    if (!(l.fun >= 1)) continue;
+    const ym = monthOf(l.date);
+    m[ym] = m[ym] || { sum: 0, n: 0 };
+    m[ym].sum += l.fun; m[ym].n++;
+  }
+  let best = null;
+  for (const [ym, v] of Object.entries(m)) {
+    const avg = v.sum / v.n;
+    if (!best || avg > best.avg || (avg === best.avg && ym > best.ym)) best = { ym, avg };
+  }
+  return best;
+}
+export function skipCounts(logs) {
+  const c = { rest: 0, sick: 0, skip: 0 };
+  for (const l of logs) if (l.done === false && c[l.skipReason] != null) c[l.skipReason]++;
+  return c;
+}
+// 가장 큰 값의 달 (같으면 최근 달)
+export function maxMonth(byMonth) {
+  let best = null;
+  for (const [ym, n] of Object.entries(byMonth)) {
+    if (n > 0 && (!best || n > best.n || (n === best.n && ym > best.ym))) best = { ym, n };
+  }
+  return best;
+}
+export function prevMonthsKey(ym, n) { return addMonths(ym, -n); }

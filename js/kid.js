@@ -1,0 +1,824 @@
+// 아이 화면 (태블릿): 큰 달력, 오늘 할 일, 활동별 탭, 스티커/보상/배지, 축하 화면
+import {
+  el, clear, uid, todayStr, addDays, monthOf, addMonths, monthLabel, shortMonth,
+  DOW_KO, dateLabel, dayNum, monthCells, lastMonths,
+} from './util.js';
+import { face, medal, tape } from './faces.js';
+import * as L from './logic.js';
+import { recordForm, photoImg } from './recordform.js';
+import { celebrate, praiseDone, confirmBox, modalNode, toast, speak } from './ui.js';
+import { qrSvg, joinLink } from './qr.js';
+
+const qrCache = new Map();
+async function cachedQr(text, px) {
+  if (!qrCache.has(text)) qrCache.set(text, await qrSvg(text, px));
+  const n = qrCache.get(text);
+  return n ? n.cloneNode(true) : null;
+}
+
+export function mountKid(root, db, { preview = false } = {}) {
+  const state = { tab: 'all', month: monthOf(todayStr()), modal: null, photo: null };
+  let destroyed = false;
+  let timer = null;
+
+  // ---------- 기본 계산 ----------
+  const senderName = () => (db.get('settings', 'main') || {}).senderName || '엄마';
+  // 스티커를 부탁받는 사람 (한마디를 보내는 사람과 따로 정한다)
+  const stickerParent = () => (db.get('settings', 'main') || {}).stickerParent || L.DEFAULT_STICKER_PARENT;
+  const canEdit = (date, today) => !preview && L.canEditDate('kid', date, today);
+  // 가족을 만든 주의 월요일 이전에는 해야 하는 날을 표시하지 않는다
+  const sinceDate = () => {
+    const made = (db.get('settings', 'main') || {}).createdAt;
+    return made ? L.weekStart(new Date(made + 9 * 3600000).toISOString().slice(0, 10)) : '';
+  };
+
+  function statusOf(log) {
+    if (!log || log.done == null) return { text: '아직이야', cls: 'none' };
+    if (log.done) return { text: '했어요', cls: 'done' };
+    const s = L.SKIPS.find((x) => x.id === log.skipReason);
+    return { text: s ? s.name : '안 했어요', cls: 'skip' };
+  }
+
+  // ---------- 달력 ----------
+  function calendar(cellFn, onPick, today) {
+    const ym = state.month;
+    const nowYm = monthOf(today);
+    const wrap = el('div', { class: 'cal' },
+      el('div', { class: 'cal-head' },
+        el('button', { class: 'btn icon', 'aria-label': '지난달', onclick: () => { state.month = addMonths(ym, -1); render(); } }, '◀'),
+        el('div', { class: 'cal-title' }, monthLabel(ym)),
+        el('button', {
+          class: 'btn icon', 'aria-label': '다음달', disabled: ym >= nowYm,
+          onclick: () => { state.month = addMonths(ym, 1); render(); },
+        }, '▶')),
+      el('div', { class: 'cal-grid cal-dow' }, DOW_KO.map((d, i) => el('div', { class: `dow d${i}` }, d))));
+    const grid = el('div', { class: 'cal-grid' });
+    for (const date of monthCells(ym)) {
+      if (!date) { grid.append(el('div', { class: 'cell empty' })); continue; }
+      const cls = ['cell'];
+      if (date === today) cls.push('today');
+      if (date > today) cls.push('future');
+      grid.append(el('button', {
+        class: cls.join(' '), onclick: () => onPick(date),
+      }, el('div', { class: 'cell-num' }, dayNum(date)), cellFn(date)));
+    }
+    wrap.append(grid);
+    return wrap;
+  }
+
+  // ---------- 전체 탭 ----------
+  function allTab(today, acts, logsByDate, stickersByDate) {
+    // 가족을 만든 주부터 "해야 하는 활동"을 회색으로 보여 준다 (그 전 날짜까지 안 한 것처럼 보이지 않게)
+    const made = (db.get('settings', 'main') || {}).createdAt;
+    const since = made ? L.weekStart(new Date(made + 9 * 3600000).toISOString().slice(0, 10)) : '';
+    const cellFn = (date) => {
+      const box = el('div', { class: 'cell-body' });
+      const logs = logsByDate[date] || [];
+      const list = [...acts];
+      for (const l of logs) {
+        if (l.done !== true || list.some((a) => a.id === l.activityId)) continue;
+        const a = db.get('activities', l.activityId);
+        if (a && a.status !== 'hidden') list.push(a);
+      }
+      const chips = el('div', { class: 'chips' });
+      let any = false;
+      for (const a of list) {
+        const log = logs.find((l) => l.activityId === a.id);
+        const done = !!log && log.done === true;
+        const rest = L.isRest(db, date, a.id) || (!!log && log.done === false && log.skipReason === 'rest');
+        const todo = !done && !rest && L.isScheduled(a, date) && date >= since;
+        if (!done && !todo) continue;
+        any = true;
+        const props = { class: `chip${done ? '' : ' todo'}`, title: a.name };
+        if (done) props.style = { background: a.color || '#ccc' };
+        // 오늘과 어제는 그림을 누르면 바로 그 활동 기록이 열린다
+        if (canEdit(date, today)) props.onclick = (e) => { e.stopPropagation(); state.modal = { kind: 'record', date, actId: a.id }; render(); };
+        chips.append(el('span', props, a.icon));
+      }
+      box.append(chips);
+      const st = stickersByDate[date] || [];
+      if (st.length) box.append(el('div', { class: 'cell-stickers' }, st.map((s) => el('span', { class: 'stk' }, s.shape || '⭐'))));
+      if (!any && !st.length) {
+        const anyRest = acts.some((a) => L.isRest(db, date, a.id));
+        const skipped = logs.some((l) => l.done === false);
+        if (anyRest) box.append(el('div', { class: 'cell-mark' }, '🌙'));
+        else if (skipped) box.append(el('div', { class: 'cell-mark faint' }, '·'));
+      }
+      return box;
+    };
+    const left = el('section', { class: 'panel cal-panel' },
+      calendar(cellFn, (d) => { state.modal = { kind: 'date', date: d }; render(); }, today),
+      el('div', { class: 'cal-legend' },
+        el('span', { class: 'chip todo' }, '⭐'), '해야 해요',
+        el('span', { class: 'chip', style: { background: '#ffc83d' } }, '⭐'), '했어요'));
+
+    // 오늘 할 일
+    const todays = acts.filter((a) => L.isScheduled(a, today) || (db.get('logs', L.logId(today, a.id)) || {}).done != null);
+    const cards = el('div', { class: 'task-cards' });
+    for (const a of todays) {
+      const log = db.get('logs', L.logId(today, a.id));
+      const st = statusOf(log);
+      const rest = L.isRest(db, today, a.id) && !(log && log.done === true);
+      cards.append(el('button', {
+        class: `task ${st.cls}`, style: { '--ac': a.color || '#8a6ce0' },
+        onclick: () => { state.modal = { kind: 'record', date: today, actId: a.id }; render(); },
+      },
+      el('span', { class: 'task-ico' }, a.icon),
+      el('span', { class: 'task-name' }, a.name),
+      el('span', { class: 'task-state' },
+        log && log.done === true && log.fun ? face(log.fun, 34) : null,
+        rest && st.cls === 'none' ? '🌙 쉬는 날' : st.text)));
+    }
+    if (!todays.length) cards.append(el('div', { class: 'empty-note' }, '오늘은 정해진 활동이 없어요'));
+    // 숙제가 있는 활동: 누르면 그 활동 탭의 숙제 칸으로 간다
+    const hwCards = el('div', { class: 'task-cards hw-cards' });
+    for (const a of acts) {
+      const hw = db.get('homework', a.id);
+      if (!hw) continue;
+      const done = L.homeworkDone(hw);
+      hwCards.append(el('button', {
+        class: `task ${done ? 'done' : 'none'}`, style: { '--ac': a.color || '#8a6ce0' },
+        onclick: () => { state.tab = a.id; render(); },
+      },
+      el('span', { class: 'task-ico' }, '📚'),
+      el('span', { class: 'task-name' }, `${a.icon} ${a.name} 숙제`),
+      el('span', { class: 'task-state' }, done ? '다 했어요' : hw.target > 1 ? `${hw.count}/${hw.target}번` : '아직이야')));
+    }
+    const wk = L.weekStatus(db, L.weekStart(today));
+    const pending = L.activities(db).length;
+
+    const todayPanel = el('section', { class: 'panel' },
+      el('h2', {}, `오늘 할 일 · ${dateLabel(today)}`),
+      cards,
+      hwCards.children.length ? hwCards : null,
+      wk.total ? el('div', { class: 'week-line' }, wk.complete ? '🎉 이번 주 모두 완료!' : `이번 주 ${wk.got}/${wk.total} 했어요`) : null,
+      el('div', { class: 'row gap' },
+        el('button', { class: 'btn big', onclick: () => { state.modal = { kind: 'date', date: today }; render(); } }, '＋ 다른 활동 했어요'),
+        el('button', { class: 'btn big', onclick: () => { state.modal = { kind: 'date', date: addDays(today, -1) }; render(); } }, '어제 기록')),
+      pending ? null : el('div', { class: 'empty-note' }, '아직 활동이 없어요. 관리자 폰에서 추가해요'));
+
+    return el('div', { class: 'two-col' }, left, el('div', { class: 'col' }, todayPanel, badgePanel(acts)));
+  }
+
+  // 배지 종류(활동)마다 어떤 배지인지, 몇 개 받았는지, 다음 배지까지 얼마나 남았는지 보여 준다
+  function badgePanel(acts) {
+    let total = 0;
+    const rows = acts.map((a) => {
+      const every = Math.max(1, +a.badgeEvery || L.DEFAULT_ATTEND_EVERY);
+      const n = L.badgeCount(db, 'attend', a.id);
+      const into = L.doneLogs(L.logsOf(db, a.id)).length % every;
+      total += n;
+      return el('div', { class: 'badge-row' },
+        medal({ fill: '#ffd34d', icon: a.icon, size: 52, dim: n === 0 }),
+        el('div', { class: 'badge-info' },
+          el('b', {}, `${a.name} 배지`),
+          el('small', {}, `${a.name} ${every}번 할 때마다 1개 받아요`),
+          el('div', { class: 'progress sm' }, el('div', { class: 'progress-fill', style: { width: `${(into / every) * 100}%`, background: a.color || '#8a6ce0' } })),
+          el('small', {}, `다음 배지까지 ${every - into}번 (${into}/${every})`)),
+        el('div', { class: 'badge-num' }, el('b', {}, n), '개'));
+    });
+    return el('section', { class: 'panel' },
+      el('h2', {}, '🏅 내 배지'),
+      el('div', { class: 'level-sub' }, `지금까지 받은 배지 ${total}개`),
+      rows.length ? el('div', { class: 'badge-rows' }, rows) : el('div', { class: 'empty-note' }, '아직 활동이 없어요'));
+  }
+
+  // ---------- 칭찬스티커 탭 ----------
+  function stickerTab(today) {
+    const sum = L.stickerSummary(db);
+    const bd = L.stickerBoard(db);
+    const grid = el('div', { class: 'board' });
+    const pendingN = db.list('stickerRequests').filter((r) => r.status === 'pending').length; // 기다리는 부탁 수 (여러 개 가능)
+    const ask = async () => {
+      if (preview) { toast('미리보기에서는 부탁할 수 없어요'); return; }
+      if (!(await confirmBox(pendingN ? `스티커를 또 부탁할까요? (${pendingN}개 기다리는 중)` : '스티커를 달라고 부탁할까요?', { yes: '부탁해요', no: '아니요' }))) return;
+      db.set('stickerRequests', uid(), { status: 'pending', createdAt: Date.now(), seenAt: null });
+      speak(`${stickerParent()}에게 부탁했어요`);
+      toast(`${stickerParent()}에게 부탁했어요`);
+    };
+    for (let i = 0; i < bd.size; i++) {
+      const s = bd.filled[i];
+      grid.append(s
+        ? el('button', {
+          class: 'board-cell on', title: dateLabel(s.date),
+          onclick: () => { speak(s.note || '칭찬 스티커'); toast(s.note ? `${dateLabel(s.date)} · ${s.note}` : dateLabel(s.date)); },
+        }, el('span', { class: 'board-shape' }, s.shape || '⭐'), el('span', { class: 'board-date' }, `${Number(s.date.slice(5, 7))}/${dayNum(s.date)}`))
+        : el('button', { class: `board-cell empty${i >= bd.filled.length && i < bd.filled.length + pendingN ? ' wait' : ''}`, onclick: ask },
+          el('span', { class: 'board-no' }, i >= bd.filled.length && i < bd.filled.length + pendingN ? '⏳' : i + 1)));
+    }
+    const full = bd.filled.length === bd.size;
+    return el('div', { class: 'two-col' },
+      el('section', { class: 'panel' },
+        el('h2', {}, `칭찬 스티커판${bd.index ? ` · ${bd.index + 1}번째 판` : ''}`),
+        el('div', { class: 'level-sub' }, full ? '🎉 판을 다 채웠어요!' : `${bd.filled.length} / ${bd.size}칸`),
+        el('div', { class: 'hint' }, pendingN ? `⏳ ${stickerParent()}에게 ${pendingN}개 부탁했어요. 기다려요` : '빈 칸을 누르면 스티커를 부탁할 수 있어요'),
+        el('div', { class: 'progress' }, el('div', { class: 'progress-fill', style: { width: `${(bd.filled.length / bd.size) * 100}%`, background: '#ffc83d' } })),
+        grid),
+      el('div', { class: 'col' },
+        el('section', { class: 'panel sticker-box' },
+          el('h2', {}, '쓸 수 있는 스티커'),
+          el('div', { class: 'sticker-count' }, el('span', { class: 'big-star' }, '⭐'), el('b', {}, sum.available), '개'),
+          el('div', { class: 'level-sub' }, `지금까지 받은 스티커 ${sum.earned}개${bd.completed ? ` · 다 채운 판 ${bd.completed}개` : ''}`),
+          null),
+        el('section', { class: 'panel' },
+          el('h2', {}, '🎁 보상 목록'),
+          el('div', { class: 'hint' }, '스티커를 모으면 보상으로 바꿀 수 있어요'),
+          rewardList())));
+  }
+
+  // ---------- 활동 탭 ----------
+  function levelCard(act) {
+    const vis = L.visibleColors(act);
+    if (!vis.length) return null;
+    const totals = L.climbTotals(db, act);
+    const idx = L.levelIndex(act, L.colorBadgeTotals(db, act));
+    const c = vis[idx];
+    const per = Math.max(1, +act.badgeCount || L.DEFAULT_CLIMB_EVERY);
+    const have = totals[c.id] || 0;
+    const into = have % per;
+    const next = vis[idx + 1];
+    return el('section', { class: 'panel level-card' },
+      el('h2', {}, '내 레벨'),
+      el('div', { class: 'level-main' },
+        tape(c.hex, 130, 58),
+        el('div', { class: 'level-name' }, `${c.name} 레벨`)),
+      el('div', { class: `progress${c.hex === '#FFFFFF' ? ' dark' : ''}` }, el('div', { class: 'progress-fill', style: { width: `${(into / per) * 100}%`, background: c.hex } })),
+      el('div', { class: 'level-sub' }, `${c.name} 배지까지 ${per - into}개 더!  (${into}/${per})`),
+      el('div', { class: 'level-next' }, next
+        ? `다음 레벨은 ${next.name}! ${next.name} 문제를 풀면 올라가요`
+        : '가장 높은 색까지 왔어요! 대단해요'));
+  }
+
+  // 색깔 배지: 색마다 어떤 배지인지, 몇 개 받았는지, 다음 배지까지 몇 개 남았는지 (내 레벨 바로 아래)
+  function colorBadgePanel(act) {
+    const vis = L.visibleColors(act);
+    if (!vis.length) return null;
+    const totals = L.climbTotals(db, act);
+    const per = Math.max(1, +act.badgeCount || L.DEFAULT_CLIMB_EVERY);
+    let total = 0;
+    const rows = vis.map((c) => {
+      const n = L.badgeCount(db, 'climbColor', act.id, c.id);
+      const have = totals[c.id] || 0;
+      const into = have % per;
+      total += n;
+      return el('div', { class: 'badge-row' },
+        el('span', { class: 'medal-tile' }, medal({ fill: c.hex, icon: '★', size: 52, dim: n === 0, stroke: c.hex === '#FFFFFF' ? '#f3f4f6' : undefined })),
+        el('div', { class: 'badge-info' },
+          el('b', {}, `${c.name} 배지`),
+          el('small', {}, `${c.name} 문제 ${per}개 풀 때마다 1개 받아요`),
+          el('div', { class: 'progress sm dark' }, el('div', { class: 'progress-fill', style: { width: `${(into / per) * 100}%`, background: c.hex } })),
+          el('small', {}, `지금까지 ${have}개 풀었어요 · 다음 배지까지 ${per - into}개 (${into}/${per})`)),
+        el('div', { class: 'badge-num' }, el('b', {}, n), '개'));
+    });
+    return el('section', { class: 'panel' },
+      el('h2', {}, '🏅 색깔 배지'),
+      el('div', { class: 'level-sub' }, `지금까지 받은 색깔 배지 ${total}개`),
+      el('div', { class: 'badge-rows' }, rows));
+  }
+
+  function statBar(label, value, max, extra) {
+    return el('div', { class: 'bar-row' },
+      el('span', { class: 'bar-label' }, label),
+      el('span', { class: 'bar-track' }, el('span', { class: 'bar-fill', style: { width: `${max ? (value / max) * 100 : 0}%` } })),
+      el('span', { class: 'bar-val' }, extra ?? value));
+  }
+
+  function climbStats(act, today) {
+    const vis = L.visibleColors(act);
+    const totals = L.climbTotals(db, act);
+    const all = vis.reduce((s, c) => s + (totals[c.id] || 0), 0);
+    const per = Math.max(1, +act.badgeCount || L.DEFAULT_CLIMB_EVERY);
+    const monthly = L.climbMonthly(db, act);
+    const months = lastMonths(monthOf(today), 6);
+    const first = L.climbFirstDates(db, act);
+
+    const panel = el('section', { class: 'panel' }, el('h2', {}, '클라이밍 기록'),
+      el('div', { class: 'big-num' }, el('b', {}, all), '개 풀었어요'));
+    const maxT = Math.max(1, ...vis.map((c) => totals[c.id] || 0));
+    for (const c of vis) {
+      const bc = L.badgeCount(db, 'climbColor', act.id, c.id);
+      panel.append(el('div', { class: 'bar-row' },
+        tape(c.hex, 38, 18),
+        el('span', { class: 'bar-label' }, c.name),
+        el('span', { class: 'bar-track' }, el('span', { class: 'bar-fill', style: { width: `${((totals[c.id] || 0) / maxT) * 100}%`, background: c.hex === '#FFFFFF' ? '#cfd3da' : c.hex } })),
+        el('span', { class: 'bar-val' }, `${totals[c.id] || 0}개${bc ? ` · 🏅${bc}` : ''}`)));
+    }
+
+    const stair = el('section', { class: 'panel' }, el('h2', {}, '달마다 가장 높이 오른 색'),
+      el('div', { class: 'stair' }, months.map((ym) => {
+        const m = monthly[ym];
+        const hi = m ? m.highest : -1;
+        const c = hi >= 0 ? vis[hi] : null;
+        return el('div', { class: 'stair-col' },
+          el('div', { class: 'stair-bar-wrap' },
+            el('div', {
+              class: 'stair-bar',
+              style: { height: `${c ? ((hi + 1) / Math.max(1, vis.length)) * 100 : 4}%`, background: c ? (c.hex === '#FFFFFF' ? '#cfd3da' : c.hex) : '#e8e4ee' },
+            })),
+          el('div', { class: 'stair-name' }, c ? c.name : '-'),
+          el('div', { class: 'stair-m' }, shortMonth(ym)));
+      })));
+
+    const sums = {};
+    for (const [ym, m] of Object.entries(monthly)) sums[ym] = m.sum;
+    const bestAll = L.maxMonth(sums);
+    const best = el('section', { class: 'panel' }, el('h2', {}, '제일 많이 푼 달'),
+      el('div', { class: 'best-line' }, bestAll ? `🏆 ${monthLabel(bestAll.ym)} · ${bestAll.n}개` : '아직 없어요'));
+    for (const c of vis) {
+      const byM = {};
+      for (const [ym, m] of Object.entries(monthly)) byM[ym] = m.totals[c.id] || 0;
+      const b = L.maxMonth(byM);
+      best.append(el('div', { class: 'bar-row' }, tape(c.hex, 38, 18), el('span', { class: 'bar-label' }, c.name),
+        el('span', { class: 'bar-val wide' }, b ? `${monthLabel(b.ym)} · ${b.n}개` : '-')));
+    }
+
+    const rec = el('section', { class: 'panel' }, el('h2', {}, '처음 푼 날'),
+      ...vis.map((c) => el('div', { class: 'bar-row' }, tape(c.hex, 38, 18), el('span', { class: 'bar-label' }, c.name),
+        el('span', { class: 'bar-val wide' }, first[c.id] ? dateLabel(first[c.id]) : '아직'))));
+    void per;
+    return [panel, stair, best, rec];
+  }
+
+  function generalStats(act, today) {
+    const logs = L.logsOf(db, act.id);
+    const done = L.doneLogs(logs).length;
+    const every = Math.max(1, +act.badgeEvery || L.DEFAULT_ATTEND_EVERY);
+    const bc = L.badgeCount(db, 'attend', act.id);
+    const months = lastMonths(monthOf(today), 6);
+    const mc = L.monthlyCounts(logs, months);
+    const maxC = Math.max(1, ...mc.map((m) => m.count));
+    const fc = L.funCounts(logs);
+    const maxF = Math.max(1, ...fc);
+    const bf = L.bestFunMonth(logs);
+    const sk = L.skipCounts(logs);
+
+    const parts = [];
+    parts.push(el('section', { class: 'panel' }, el('h2', {}, '참여 기록'),
+      el('div', { class: 'big-num' }, el('b', {}, done), '번 했어요'),
+      el('div', { class: 'level-sub' }, `🏅 배지 ${bc}개 · 다음 배지까지 ${every - (done % every)}번`),
+      ...mc.map((m) => statBar(shortMonth(m.ym), m.count, maxC, `${m.count}번`))));
+    parts.push(el('section', { class: 'panel' }, el('h2', {}, '재미 얼굴'),
+      ...L.FACES.map((f, i) => el('div', { class: 'bar-row' }, face(f.v, 30),
+        el('span', { class: 'bar-label' }, f.name),
+        el('span', { class: 'bar-track' }, el('span', { class: 'bar-fill', style: { width: `${(fc[i] / maxF) * 100}%` } })),
+        el('span', { class: 'bar-val' }, `${fc[i]}번`))),
+      el('div', { class: 'best-line' }, bf ? `😄 제일 재밌었던 달: ${monthLabel(bf.ym)}` : '재미 기록이 아직 없어요')));
+    if (sk.rest + sk.sick + sk.skip > 0) {
+      parts.push(el('section', { class: 'panel' }, el('h2', {}, '안 한 날'),
+        ...L.SKIPS.map((s) => el('div', { class: 'bar-row' }, el('span', { class: 'opt-ico' }, s.icon),
+          el('span', { class: 'bar-label' }, s.name), el('span', { class: 'bar-val' }, `${sk[s.id]}번`)))));
+    }
+    const photoLogs = logs.filter((l) => (l.photos || []).length).sort((a, b) => b.date.localeCompare(a.date)).slice(0, 4);
+    if (photoLogs.length) {
+      const wrap = el('div', { class: 'photo-grid' });
+      for (const l of photoLogs) for (const pid of l.photos.slice(0, 2)) {
+        wrap.append(el('button', { class: 'thumb-btn', onclick: () => { state.photo = pid; render(); } }, photoImg(db, pid), el('span', { class: 'thumb-date' }, dateLabel(l.date))));
+      }
+      parts.push(el('section', { class: 'panel' }, el('h2', {}, '📷 사진'), wrap));
+    }
+    return parts;
+  }
+
+  function actTab(act, today, logsByDate) {
+    const cellFn = (date) => {
+      const log = (logsByDate[date] || []).find((l) => l.activityId === act.id);
+      const box = el('div', { class: 'cell-body' });
+      if (log && log.done === true) {
+        if (act.kind === 'climbing' && L.climbSum(log) > 0) {
+          const dots = el('div', { class: 'climb-dots' });
+          for (const c of L.visibleColors(act)) {
+            const n = (log.climbs || {})[c.id];
+            if (n) dots.append(el('span', { class: 'cdot', style: { background: c.hex } }, n));
+          }
+          box.append(dots);
+        } else {
+          box.append(el('span', { class: 'chip', style: { background: act.color || '#8a6ce0' } }, log.fun ? face(log.fun, 22) : '✅'));
+        }
+      } else if (log && log.done === false) {
+        const s = L.SKIPS.find((x) => x.id === log.skipReason);
+        box.append(el('div', { class: 'cell-mark faint' }, s ? s.icon : '·'));
+      } else if (L.isRest(db, date, act.id)) {
+        box.append(el('div', { class: 'cell-mark faint' }, '🌙'));
+      } else if (L.isScheduled(act, date) && date >= sinceDate()) {
+        box.append(el('span', { class: 'chip todo' }, act.icon));
+      }
+      return box;
+    };
+    const form = el('section', { class: 'panel' },
+      el('h2', {}, `오늘 기록 · ${dateLabel(today)}`),
+      recordForm({
+        db, act, date: today, today, canEdit: canEdit(today, today), preview, senderName: senderName(),
+        onPhoto: (pid) => { state.photo = pid; render(); }, onDone: (a) => cheers.push(a),
+      }));
+    const calPanel = el('section', { class: 'panel cal-panel' },
+      calendar(cellFn, (d) => { state.modal = { kind: 'record', date: d, actId: act.id }; render(); }, today),
+      el('div', { class: 'cal-legend' },
+        el('span', { class: 'chip todo' }, act.icon), '해야 해요',
+        el('span', { class: 'chip', style: { background: act.color || '#8a6ce0' } }, '✅'), '했어요'));
+    const head = el('section', { class: 'panel act-head', style: { '--ac': act.color || '#8a6ce0' } },
+      el('span', { class: 'task-ico' }, act.icon), el('b', {}, act.name),
+      el('span', { class: 'act-days' }, (act.days || []).length ? `${(act.days || []).map((d) => DOW_KO[d]).join('·')}요일` : ''));
+
+    const right = [];
+    if (act.kind === 'climbing') right.push(levelCard(act), colorBadgePanel(act), ...climbStats(act, today));
+    right.push(...generalStats(act, today));
+    return el('div', { class: 'two-col' },
+      el('div', { class: 'col' }, head, homeworkPanel(act), form, calPanel),
+      el('div', { class: 'col' }, ...right.filter(Boolean)));
+  }
+
+  // ---------- 숙제 칸 ----------
+  // 빈 칸을 누르면 한 번 한 것으로 체크하고, 마지막으로 체크한 칸을 누르면 취소한다. 다 채우면 칭찬 화면이 나온다.
+  function homeworkPanel(act) {
+    const hw = db.get('homework', act.id);
+    if (!hw) {
+      // 숙제가 없을 때: 회색으로 비활성화해 두고, 관리자가 숙제 있음을 누르면 켜진다
+      const n = L.homeworkTimes(act);
+      const cells = el('div', { class: `hw-cells${n === 1 ? ' single' : ''}` });
+      for (let i = 0; i < n; i++) {
+        cells.append(el('button', { class: 'hw-cell off', disabled: true, 'aria-label': '숙제 없음' }, n === 1 ? '숙제 없음' : i + 1));
+      }
+      return el('section', { class: 'panel hw-panel off' },
+        el('h2', {}, '📚 숙제'),
+        el('div', { class: 'level-sub' }, '숙제 없어요 · 관리자가 숙제를 내면 여기가 켜져요'),
+        cells);
+    }
+    const done = L.homeworkDone(hw);
+    const single = hw.target === 1;
+    const step = async (i) => {
+      if (preview) { toast('미리보기에서는 바뀌지 않아요'); return; }
+      const cur = db.get('homework', act.id);
+      if (!cur) return;
+      if (i >= cur.count) {
+        const next = L.homeworkStep(cur, 1, Date.now());
+        db.set('homework', act.id, next);
+        if (!L.homeworkDone(next)) speak(`${next.count}번`);
+      } else if (i === cur.count - 1) {
+        if (await confirmBox('정말 취소할까?')) db.set('homework', act.id, L.homeworkStep(cur, -1, Date.now()));
+      }
+    };
+    const cells = el('div', { class: `hw-cells${single ? ' single' : ''}` });
+    for (let i = 0; i < hw.target; i++) {
+      const on = i < hw.count;
+      cells.append(el('button', {
+        class: `hw-cell${on ? ' on' : ''}${i === hw.count ? ' next' : ''}`, onclick: () => step(i),
+        'aria-label': single ? '숙제 했어요' : `${i + 1}번`,
+      }, single ? (on ? '✅ 숙제 했어요' : '👍 숙제 했어요') : (on ? '✅' : i + 1)));
+    }
+    return el('section', { class: 'panel hw-panel' },
+      el('h2', {}, '📚 숙제'),
+      el('div', { class: 'level-sub' }, done ? '🎉 숙제를 다 했어요!'
+        : single ? '숙제를 다 하면 눌러요' : `${hw.count} / ${hw.target}번 · 한 번 할 때마다 한 칸씩 눌러요`),
+      cells);
+  }
+
+  // ---------- 창 ----------
+  function dateModal(date, today) {
+    const body = el('div', { class: 'date-modal' });
+    const stk = db.list('stickers').filter((s) => s.date === date);
+    if (stk.length) body.append(el('div', { class: 'cell-stickers big' }, stk.map((s) => el('span', { class: 'stk' }, s.shape || '⭐'))));
+    if (!canEdit(date, today) && !preview) body.append(el('div', { class: 'ro-banner' }, '지난 기록은 볼 수만 있어요'));
+    const acts = L.activities(db);
+    const sorted = [...acts.filter((a) => L.isScheduled(a, date)), ...acts.filter((a) => !L.isScheduled(a, date))];
+    for (const a of sorted) {
+      const log = db.get('logs', L.logId(date, a.id));
+      const st = statusOf(log);
+      body.append(el('button', {
+        class: `task ${st.cls}`, style: { '--ac': a.color || '#8a6ce0' },
+        onclick: () => { state.modal = { kind: 'record', date, actId: a.id, from: 'date' }; render(); },
+      },
+      el('span', { class: 'task-ico' }, a.icon),
+      el('span', { class: 'task-name' }, a.name, L.isScheduled(a, date) ? el('small', {}, ' 이날 활동') : null),
+      el('span', { class: 'task-state' }, log && log.done === true && log.fun ? face(log.fun, 34) : null, st.text)));
+    }
+    if (!sorted.length) body.append(el('div', { class: 'empty-note' }, '활동이 없어요'));
+    return body;
+  }
+
+  function recordModal(m, today) {
+    const act = db.get('activities', m.actId);
+    if (!act) return el('div', {}, '활동을 찾을 수 없어요');
+    return recordForm({
+      db, act, date: m.date, today, canEdit: canEdit(m.date, today), preview, senderName: senderName(),
+      onPhoto: (pid) => { state.photo = pid; render(); }, onDone: (a) => cheers.push(a),
+    });
+  }
+
+  // 보상 목록: 보상마다 필요한 스티커 수와 지금 모은 정도를 보여 주고, 다 모았으면 받고 싶다고 알릴 수 있다
+  function rewardList() {
+    const sum = L.stickerSummary(db);
+    const body = el('div', { class: 'rewards' });
+    const pending = db.list('claims').filter((c) => c.status === 'pending');
+    const rewards = db.list('rewards').filter((r) => !r.hidden).sort((a, b) => (a.order || 0) - (b.order || 0));
+    for (const r of rewards) {
+      const waiting = pending.some((c) => c.rewardId === r.id);
+      const free = sum.available;
+      const enough = free >= r.cost;
+      const got = db.list('claims').filter((c) => c.status === 'given' && c.rewardId === r.id).length;
+      body.append(el('div', { class: 'reward' },
+        el('span', { class: 'reward-pic' }, r.picture || '🎁'),
+        el('span', { class: 'reward-name' }, r.name, el('small', {}, ` ⭐ ${r.cost}개`),
+          el('div', { class: 'progress sm' }, el('div', { class: 'progress-fill', style: { width: `${Math.min(1, free / Math.max(1, r.cost)) * 100}%`, background: '#ffc83d' } })),
+          el('small', { class: 'reward-have' }, enough ? '다 모았어요!' : `${free} / ${r.cost}개`),
+          el('small', { class: 'reward-got' }, `받은 횟수 ${got}번`)),
+        waiting
+          ? el('span', { class: 'pill' }, '아빠 확인 기다리는 중 ⏳')
+          : el('button', {
+            class: 'btn big primary', disabled: !enough || preview,
+            onclick: () => {
+              db.set('claims', uid(), { rewardId: r.id, name: r.name, picture: r.picture || '🎁', cost: r.cost, status: 'pending', createdAt: Date.now(), seenAt: null });
+              speak(`받고 싶어요! ${stickerParent()}한테 말해요`);
+              toast(`${stickerParent()}에게 알렸어요`);
+            },
+          }, enough ? '받고 싶어요' : `${r.cost - free}개 더 모아요`)));
+    }
+    if (!rewards.length) body.append(el('div', { class: 'empty-note' }, '아직 보상이 없어요. 관리자 폰에서 추가해요'));
+    return body;
+  }
+
+  function qrModal() {
+    const link = joinLink(db.familyKey, 'admin');
+    const holder = el('div', { class: 'qr-holder' }, '만드는 중...');
+    cachedQr(link, 260).then((n) => {
+      clear(holder);
+      holder.append(n || el('div', { class: 'empty-note' }, 'QR을 만들지 못했어요. 아래 주소를 쓰세요'));
+    });
+    return el('div', { class: 'qr-modal' },
+      el('p', {}, '부모님 폰으로 이 QR을 찍으면 관리자 화면이 연결돼요'),
+      holder,
+      el('textarea', { class: 'link-text', readOnly: true, rows: 3, value: link }),
+      window.__backToAdmin ? el('button', { class: 'btn big', onclick: () => window.__backToAdmin() }, '🧑 관리자 화면으로 (체험 모드)') : null);
+  }
+
+  function photoViewer(pid) {
+    const ov = el('div', { class: 'overlay center photo-view', onclick: () => { state.photo = null; render(); } },
+      photoImg(db, pid, 'photo-big'));
+    return ov;
+  }
+
+  // ---------- 전체 그리기 ----------
+  function topBar(acts) {
+    const tabs = el('nav', { class: 'tabs' });
+    const mk = (id, icon, name, count, text) => el('button', {
+      class: `tab${state.tab === id ? ' on' : ''}`,
+      onclick: () => { state.tab = id; render(); },
+    }, el('span', { class: 'tab-ico' }, icon), el('span', { class: 'tab-name' }, name),
+    count != null ? el('span', { class: 'tab-count' }, text || `🏅 ${count}`) : null);
+    tabs.append(mk('all', '🏠', '전체', null));
+    for (const a of acts) {
+      const n = L.badgeCount(db, 'attend', a.id);
+      const hw = db.get('homework', a.id);
+      tabs.append(mk(a.id, a.icon, a.name, n, hw && !L.homeworkDone(hw) ? `🏅 ${n} 📚` : null));
+    }
+    // 칭찬스티커 탭은 활동 탭들 맨 뒤에 둔다
+    tabs.append(mk('stickers', '⭐', '칭찬스티커', 0, `⭐ ${L.stickerSummary(db).available}`));
+
+    const right = el('div', { class: 'top-right' });
+    if (!preview) {
+      const qr = el('button', { class: 'qr-corner', 'aria-label': '관리자 연결 (2초 누르기)' }, '▦');
+      const start = () => { timer = setTimeout(() => { state.modal = { kind: 'qr' }; render(); }, 2000); };
+      const stop = () => { clearTimeout(timer); };
+      qr.addEventListener('pointerdown', start);
+      for (const ev of ['pointerup', 'pointerleave', 'pointercancel']) qr.addEventListener(ev, stop);
+      qr.addEventListener('contextmenu', (e) => e.preventDefault());
+      right.append(qr);
+    }
+    return el('header', { class: 'topbar' }, tabs, right);
+  }
+
+  function render() {
+    if (destroyed) return;
+    const a = document.activeElement;
+    if (a && root.contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && !a.readOnly) return;
+    const today = todayStr();
+    const acts = L.activities(db);
+    if (state.tab !== 'all' && state.tab !== 'stickers' && !acts.some((x) => x.id === state.tab)) state.tab = 'all';
+
+    const logsByDate = {};
+    for (const l of db.list('logs')) (logsByDate[l.date] = logsByDate[l.date] || []).push(l);
+    const stickersByDate = {};
+    for (const s of db.list('stickers')) (stickersByDate[s.date] = stickersByDate[s.date] || []).push(s);
+
+    const oldMain = root.querySelector('.kid-main');
+    const scroll = oldMain ? oldMain.scrollTop : 0;
+    const oldModal = root.querySelector('.modal-body');
+    const modalScroll = oldModal ? oldModal.scrollTop : 0;
+
+    clear(root);
+    const main = el('main', { class: 'kid-main' },
+      state.tab === 'all' ? allTab(today, acts, logsByDate, stickersByDate)
+        : state.tab === 'stickers' ? stickerTab(today)
+          : actTab(db.get('activities', state.tab), today, logsByDate));
+    const wrap = el('div', { class: `kid${preview ? ' preview' : ''}` }, topBar(acts), main);
+    root.append(wrap);
+
+    const m = state.modal;
+    if (m) {
+      const close = () => {
+        state.modal = m.from === 'date' ? { kind: 'date', date: m.date } : null;
+        render();
+      };
+      let node = null;
+      if (m.kind === 'date') node = modalNode(dateLabel(m.date), dateModal(m.date, today), close);
+      else if (m.kind === 'record') {
+        const act = db.get('activities', m.actId);
+        node = modalNode(`${act ? act.icon + ' ' + act.name : ''} · ${dateLabel(m.date)}`, recordModal(m, today), close, { wide: true });
+      } else if (m.kind === 'qr') node = modalNode('관리자 연결', qrModal(), close);
+      if (node) {
+        root.append(node);
+        const mb = node.querySelector('.modal-body');
+        if (mb && oldModal) mb.scrollTop = modalScroll;
+      }
+    }
+    if (state.photo) root.append(photoViewer(state.photo));
+    main.scrollTop = scroll;
+    pump();
+  }
+
+  // ---------- 축하 화면 (아이 화면에서만) ----------
+  const shown = new Set();
+  const cheers = []; // "했어요"를 누른 활동: 다른 축하보다 먼저 칭찬 화면을 보여 준다
+  let pumping = false;
+
+  function nextJob() {
+    const key = (k) => !shown.has(k);
+
+    if (cheers.length) {
+      const act = cheers.shift();
+      return () => praiseDone(act);
+    }
+
+    for (const hw of db.list('homework')) {
+      const act = db.get('activities', hw.activityId);
+      const k = `hw_${hw.id}_${hw.doneAt}`;
+      if (!act || act.status === 'hidden' || !L.homeworkDone(hw) || hw.seenAt || !key(k)) continue;
+      return async () => {
+        shown.add(k);
+        await celebrate({
+          title: '숙제 다 했어요!', sub: `${act.name} 숙제${hw.target > 1 ? ` ${hw.target}번` : ''} · 참 잘했어요`,
+          visual: el('div', { class: 'big-emoji' }, '📚'), say: `${act.name} 숙제를 다 했어요! 참 잘했어요`,
+        });
+        if (db.get('homework', hw.id)) db.patch('homework', hw.id, { seenAt: Date.now() });
+      };
+    }
+
+    for (const c of db.list('claims')) {
+      if (c.status === 'given' && !c.seenAt && key(`claim_${c.id}`)) {
+        return async () => {
+          shown.add(`claim_${c.id}`);
+          await celebrate({
+            title: `${c.name} 받았어요!`, sub: '스티커로 바꿨어요',
+            visual: el('div', { class: 'big-emoji' }, c.picture || '🎁'), say: `${c.name} 받았어요! 축하해요`,
+          });
+          db.patch('claims', c.id, { seenAt: Date.now() });
+        };
+      }
+    }
+
+    for (const act of L.activities(db)) {
+      if (act.kind !== 'climbing') continue;
+      const vis = L.visibleColors(act);
+      if (!vis.length) continue;
+      const idx = L.levelIndex(act, L.colorBadgeTotals(db, act));
+      const cur = vis[idx];
+      const main = db.get('settings', 'main') || {};
+      const seen = (main.levelSeen || {})[act.id];
+      if (seen === cur.id) continue;
+      const setSeen = () => {
+        const m = db.get('settings', 'main') || {};
+        db.set('settings', 'main', { ...m, levelSeen: { ...(m.levelSeen || {}), [act.id]: cur.id } });
+      };
+      const seenIdx = vis.findIndex((c) => c.id === seen);
+      if ((seen === undefined && idx === 0) || (seen !== undefined && seenIdx >= idx) || (seen !== undefined && seenIdx < 0)) {
+        setSeen();
+        continue;
+      }
+      if (!key(`level_${act.id}_${cur.id}`)) continue;
+      return async () => {
+        shown.add(`level_${act.id}_${cur.id}`);
+        await celebrate({
+          title: `레벨 업! ${cur.name} 레벨`, sub: `${act.name}에서 ${cur.name} 문제를 풀었어요`,
+          visual: tape(cur.hex, 200, 90), say: `레벨 업! 이제 ${cur.name} 레벨이에요`,
+        });
+        setSeen();
+      };
+    }
+
+    const badges = db.list('badges').filter((b) => !b.revoked && !b.seenAt && key(`badge_${b.id}`))
+      .sort((a, b) => (a.achievedOn || '').localeCompare(b.achievedOn || '') || a.n - b.n);
+    if (badges.length) {
+      const b = badges[0];
+      return async () => {
+        shown.add(`badge_${b.id}`);
+        const act = db.get('activities', b.actId);
+        if (act) {
+          let opts;
+          if (b.kind === 'attend') {
+            const every = Math.max(1, +act.badgeEvery || L.DEFAULT_ATTEND_EVERY);
+            opts = {
+              title: `${act.name} 배지!`, sub: `${b.n * every}번 했어요`,
+              visual: medal({ fill: '#ffd34d', icon: act.icon, size: 150 }), say: `${act.name} 배지를 받았어요! 축하해요`,
+            };
+          } else {
+            const c = (act.colors || []).find((x) => x.id === b.key) || { name: '', hex: '#ffd34d' };
+            const per = Math.max(1, +act.badgeCount || L.DEFAULT_CLIMB_EVERY);
+            opts = {
+              title: `${c.name} 배지!`, sub: `${c.name} 문제를 ${b.n * per}개 풀었어요`,
+              visual: medal({ fill: c.hex, icon: '★', size: 150 }), say: `${c.name} 배지를 받았어요! 축하해요`,
+            };
+          }
+          await celebrate(opts);
+        }
+        db.patch('badges', b.id, { seenAt: Date.now() });
+      };
+    }
+
+    for (const monday of new Set([L.weekStart(todayStr()), L.weekStart(addDays(todayStr(), -1))])) {
+      const wk = L.weekStatus(db, monday);
+      const id = `week_${monday}`;
+      if (wk.complete && !db.get('settings', id) && key(id)) {
+        return async () => {
+          shown.add(id);
+          await celebrate({
+            title: '이번 주 모두 완료!', sub: wk.acts.map((a) => a.act.icon).join(' ') + '\n이번 주 활동을 다 했어요',
+            visual: el('div', { class: 'big-emoji' }, '🎉'), say: '이번 주 활동을 모두 했어요! 대단해요',
+          });
+          db.set('settings', id, { seenAt: Date.now(), monday });
+        };
+      }
+    }
+
+    const rej = db.list('stickerRequests').find((r) => r.status === 'rejected' && !r.seenAt && key(`rej_${r.id}`));
+    if (rej) {
+      return async () => {
+        shown.add(`rej_${rej.id}`);
+        const msg = `${stickerParent()}가 조금만 더 해보자고 했어요`;
+        speak(msg);
+        toast(msg);
+        db.patch('stickerRequests', rej.id, { seenAt: Date.now() });
+      };
+    }
+
+    const st = db.list('stickers').filter((s) => !s.seenAt && key(`sticker_${s.id}`)).sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+    if (st.length) {
+      const s = st[0];
+      return async () => {
+        shown.add(`sticker_${s.id}`);
+        await celebrate({
+          title: '칭찬 스티커!', sub: s.note || '참 잘했어요! 멋져요',
+          visual: el('div', { class: 'big-emoji' }, s.shape || '⭐'), say: `칭찬 스티커를 받았어요! ${s.note || '최고예요'}`,
+        });
+        db.patch('stickers', s.id, { seenAt: Date.now() });
+      };
+    }
+
+    const notes = db.list('logs').filter((l) => l.parentNote && !l.parentNoteSeenAt && key(`note_${l.id}`));
+    if (notes.length) {
+      const l = notes[0];
+      return async () => {
+        shown.add(`note_${l.id}`);
+        await celebrate({
+          title: `${senderName()}의 한마디`, sub: l.parentNote,
+          visual: el('div', { class: 'big-emoji' }, '💌'), say: l.parentNote,
+          actions: [{ label: '🔊 다시 듣기', fn: () => speak(l.parentNote) }],
+        });
+        db.patch('logs', l.id, { parentNoteSeenAt: Date.now() });
+      };
+    }
+    return null;
+  }
+
+  async function pump() {
+    if (preview || pumping || destroyed) return;
+    pumping = true;
+    try {
+      for (let guard = 0; guard < 50; guard++) {
+        const job = nextJob();
+        if (!job) break;
+        await job();
+      }
+    } catch (e) {
+      console.error(e);
+    } finally {
+      pumping = false;
+    }
+  }
+
+  // ---------- 시작 ----------
+  const unsub = db.subscribe(() => {
+    const a = document.activeElement;
+    if (a && root.contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && !a.readOnly) {
+      setTimeout(render, 800);
+      return;
+    }
+    render();
+  });
+  render();
+
+  return {
+    destroy() { destroyed = true; unsub(); clearTimeout(timer); clear(root); },
+    refresh: render,
+    // 관리자 미리보기에서 축하 화면을 시험해 볼 때 쓴다
+    previewCelebrations: null,
+  };
+}

@@ -1,0 +1,154 @@
+// 시작점: 기기 연결(가족 키, 아이/관리자) → 저장소 열기 → 화면 올리기
+import { el, clear, makeFamilyKey, validFamilyKey, todayStr } from './util.js';
+import { ensureBadges } from './logic.js';
+import { openDb, isCloudConfigured } from './db.js';
+import { seedFamily } from './seed.js';
+import { mountKid } from './kid.js';
+import { mountAdmin } from './admin.js';
+import { toast, confirmBox } from './ui.js';
+
+const root = document.getElementById('app');
+const LS_KEY = 'kid.familyKey';
+const LS_MODE = 'kid.mode';
+
+// 주소의 #join=가족키&mode=kid|admin 을 읽어 기기에 저장하고 주소에서 지운다
+function readJoin(text) {
+  const m = /join=([A-Za-z0-9]{16,40})/.exec(text || '');
+  if (!m) return null;
+  const mode = /mode=(kid|admin)/.exec(text);
+  return { key: m[1], mode: mode ? mode[1] : null };
+}
+
+function store(key, mode) {
+  localStorage.setItem(LS_KEY, key);
+  localStorage.setItem(LS_MODE, mode);
+}
+
+function forget() {
+  localStorage.removeItem(LS_KEY);
+  localStorage.removeItem(LS_MODE);
+  history.replaceState(null, '', location.pathname);
+  location.reload();
+}
+
+function setupScreen(preKey) {
+  clear(root);
+  const choose = (mode, key, isNew) => {
+    store(key, mode);
+    if (isNew) localStorage.setItem('kid.seed', '1');
+    start();
+  };
+  const create = async (mode) => {
+    if (await confirmBox('새로 만들까요?\n이미 폰에서 만들었다면 아니요를 눌러요', { yes: '새로 만들기', no: '아니요' })) choose(mode, makeFamilyKey(), true);
+  };
+  const input = el('input', { type: 'text', class: 'f-in', placeholder: '연결 주소 또는 가족 키 붙여 넣기' });
+  const useLink = (mode) => {
+    const j = readJoin(input.value) || (validFamilyKey(input.value.trim()) ? { key: input.value.trim(), mode: null } : null);
+    if (!j) { toast('주소를 다시 확인해요'); return; }
+    choose(mode || j.mode || 'kid', j.key, false);
+  };
+  root.append(el('div', { class: 'setup' },
+    el('div', { class: 'setup-logo' }, '🚀'),
+    el('h1', {}, '우주 활동 기록'),
+    isCloudConfigured() ? null : el('div', { class: 'ro-banner' }, '체험 모드: 이 기기에만 저장돼요. 여러 기기에서 쓰려면 firebase-config.js를 채워요.'),
+    el('section', { class: 'panel' },
+      el('h2', {}, '연결하기 (이미 만들었어요)'),
+      el('p', { class: 'hint' }, '관리자 폰의 설정에서 QR을 찍거나, 연결 주소를 붙여 넣어요.'),
+      input,
+      el('div', { class: 'row gap' },
+        el('button', { class: 'btn big primary', onclick: () => useLink('kid') }, '🧒 아이 태블릿으로 연결'),
+        el('button', { class: 'btn big', onclick: () => useLink('admin') }, '🧑 관리자로 연결'))),
+    el('section', { class: 'panel' },
+      el('h2', {}, '처음 만들기'),
+      el('p', { class: 'hint' }, '아직 아무 기기도 연결하지 않았을 때만 눌러요. 부모님 폰에서 먼저 시작하는 걸 권해요. 태블릿에서는 누르지 마세요.'),
+      el('button', { class: 'btn big primary', onclick: () => create('admin') }, '🧑 부모님(관리자)으로 시작'),
+      el('button', { class: 'btn big', onclick: () => create('kid') }, '🧒 아이 화면으로 시작 (체험)'))));
+  if (preKey) input.value = preKey;
+}
+
+let current = null;
+
+async function start() {
+  const key = localStorage.getItem(LS_KEY);
+  const mode = localStorage.getItem(LS_MODE);
+  if (!validFamilyKey(key) || (mode !== 'kid' && mode !== 'admin')) { setupScreen(); return; }
+  clear(root);
+  root.append(el('div', { class: 'loading' }, '🚀 불러오는 중...'));
+  let db;
+  try {
+    db = await openDb(key);
+  } catch (e) {
+    console.error(e);
+    clear(root);
+    root.append(el('div', { class: 'setup' }, el('h1', {}, '연결하지 못했어요'),
+      el('p', { class: 'hint' }, '인터넷과 firebase-config.js를 확인해요.'),
+      el('button', { class: 'btn big primary', onclick: () => location.reload() }, '다시 시도'),
+      el('button', { class: 'btn', onclick: forget }, '연결 끊기')));
+    return;
+  }
+  // 새로 만든 가족이면 처음 값을 한 번 넣는다
+  if (localStorage.getItem('kid.seed') === '1') {
+    if (!db.list('activities').length && !db.list('settings').length) seedFamily(db);
+    localStorage.removeItem('kid.seed');
+  }
+  // 참여 배지 기본 간격이 10번에서 5번으로 바뀌었다. 예전 기본값 10이 활동에 저장돼 있으면 한 번만 지워서
+  // 새 기본값(5번)을 따르게 하고, 그 기준으로 받을 배지를 채운다. 그 뒤에 관리자가 정한 값은 건드리지 않는다.
+  const main0 = db.get('settings', 'main');
+  if (main0 && !main0.attendEvery5) {
+    for (const a of db.list('activities')) {
+      if (+a.badgeEvery !== 10) continue;
+      const { badgeEvery, ...rest } = a;
+      db.set('activities', a.id, rest);
+    }
+    db.set('settings', 'main', { ...main0, attendEvery5: true });
+    ensureBadges(db, todayStr());
+  }
+  const main1 = db.get('settings', 'main');
+  if (main1 && !main1.climbEvery5) {
+    for (const a of db.list('activities')) {
+      if (a.kind !== 'climbing' || +a.badgeCount !== 10) continue;
+      const { badgeCount, ...rest } = a;
+      db.set('activities', a.id, rest);
+    }
+    db.set('settings', 'main', { ...db.get('settings', 'main'), climbEvery5: true });
+    ensureBadges(db, todayStr());
+  }
+  if (current) current.destroy();
+  clear(root);
+  window.__db = db; // 확인용
+  current = mode === 'admin'
+    ? mountAdmin(root, db, {
+      onReset: forget,
+      onSwitchRole: () => { localStorage.setItem(LS_MODE, 'kid'); start(); },
+    })
+    : mountKid(root, db);
+  if (mode === 'kid' && db.mode === 'local') {
+    // 체험 모드에서는 아이 화면 구석에서 관리자 화면으로 돌아갈 수 있게 한다
+    window.__backToAdmin = () => { localStorage.setItem(LS_MODE, 'admin'); start(); };
+  }
+}
+
+window.addEventListener('db-error', (e) => {
+  console.error(e.detail);
+  toast('저장 중 문제가 생겼어요. 인터넷을 확인해요');
+});
+
+// ---- 시작 ----
+function handleJoin() {
+  const joined = readJoin(location.hash);
+  if (!joined) return false;
+  history.replaceState(null, '', location.pathname);
+  if (joined.mode) {
+    store(joined.key, joined.mode);
+    start();
+  } else {
+    setupScreen(joined.key);
+  }
+  return true;
+}
+window.addEventListener('hashchange', handleJoin);
+if (!handleJoin()) start();
+
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js').catch(() => {}));
+}

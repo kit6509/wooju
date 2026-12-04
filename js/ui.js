@@ -1,0 +1,142 @@
+// 겹쳐 뜨는 화면 부품: 알림 글, 확인 창, 축하 화면, 소리, 읽어 주기
+import { el } from './util.js';
+
+// ---- 소리 ----
+export function speak(text) {
+  try {
+    if (!('speechSynthesis' in window) || !text) return;
+    speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = 'ko-KR';
+    u.rate = 0.95;
+    speechSynthesis.speak(u);
+  } catch (e) { /* 소리 없이 진행 */ }
+}
+
+let audioCtx;
+export function fanfare() {
+  try {
+    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    const t0 = audioCtx.currentTime;
+    [523, 659, 784, 1047].forEach((f, i) => {
+      const o = audioCtx.createOscillator();
+      const g = audioCtx.createGain();
+      o.type = 'triangle';
+      o.frequency.value = f;
+      g.gain.setValueAtTime(0.0001, t0 + i * 0.12);
+      g.gain.exponentialRampToValueAtTime(0.25, t0 + i * 0.12 + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + i * 0.12 + 0.3);
+      o.connect(g).connect(audioCtx.destination);
+      o.start(t0 + i * 0.12);
+      o.stop(t0 + i * 0.12 + 0.32);
+    });
+  } catch (e) { /* 소리 없이 진행 */ }
+}
+
+// ---- 알림 글 ----
+export function toast(msg) {
+  const t = el('div', { class: 'toast' }, msg);
+  document.body.append(t);
+  setTimeout(() => t.remove(), 2400);
+}
+
+// ---- 확인 창 (아이에게도 보이므로 큰 버튼) ----
+export function confirmBox(message, { yes = '네', no = '아니요' } = {}) {
+  return new Promise((resolve) => {
+    const close = (v) => { ov.remove(); resolve(v); };
+    const ov = el('div', { class: 'overlay center' },
+      el('div', { class: 'dialog' },
+        el('div', { class: 'dialog-msg' }, message),
+        el('div', { class: 'dialog-btns' },
+          el('button', { class: 'btn big', onclick: () => close(false) }, no),
+          el('button', { class: 'btn big primary', onclick: () => close(true) }, yes))));
+    document.body.append(ov);
+  });
+}
+
+// ---- 폭죽 ----
+const CONFETTI = ['#ff6b8b', '#ffc83d', '#4cc9a0', '#5aa9ff', '#a98bff', '#ff9d4d'];
+function confetti(parent, n = 44) {
+  for (let i = 0; i < n; i++) {
+    parent.append(el('span', {
+      class: 'confetti',
+      style: {
+        left: `${Math.random() * 100}%`,
+        background: CONFETTI[i % CONFETTI.length],
+        animationDelay: `${Math.random() * 0.9}s`,
+        animationDuration: `${1.8 + Math.random() * 1.6}s`,
+        transform: `rotate(${Math.random() * 360}deg)`,
+      },
+    }));
+  }
+}
+
+// ---- 축하 화면: 화면을 누르면 닫히고, 닫힌 뒤에 promise가 끝난다 ----
+// opts: { title, sub, visual(Node), say(읽어 줄 말), actions:[{label, fn}] }
+export function celebrate(opts) {
+  return new Promise((resolve) => {
+    let ready = false;
+    setTimeout(() => { ready = true; }, 700);
+    const ov = el('div', {
+      class: 'celebrate',
+      onclick: () => {
+        if (!ready) return;
+        try { speechSynthesis.cancel(); } catch (e) { /* 무시 */ }
+        ov.remove();
+        resolve();
+      },
+    });
+    confetti(ov);
+    ov.append(el('div', { class: 'cel-card' },
+      opts.visual ? el('div', { class: 'cel-visual' }, opts.visual) : null,
+      el('div', { class: 'cel-title' }, opts.title),
+      opts.sub ? el('div', { class: 'cel-sub' }, opts.sub) : null,
+      opts.actions && opts.actions.length
+        ? el('div', { class: 'cel-actions' }, opts.actions.map((a) =>
+          el('button', { class: 'btn big', onclick: (e) => { e.stopPropagation(); a.fn(); } }, a.label)))
+        : null,
+      el('div', { class: 'cel-hint' }, '화면을 누르면 닫혀요')));
+    document.body.append(ov);
+    fanfare();
+    if (opts.say) setTimeout(() => speak(opts.say), 500);
+  });
+}
+
+// 아이가 "했어요"를 누를 때마다 보여 주는 칭찬 화면
+const PRAISES = ['참 잘했어요!', '최고예요!', '멋져요!', '대단해요!', '해냈어요!'];
+export function praiseDone(act) {
+  const title = PRAISES[Math.floor(Math.random() * PRAISES.length)];
+  return celebrate({
+    title, sub: `${act.name} 했어요`,
+    visual: el('div', { class: 'big-emoji' }, act.icon || '👍'), say: `${act.name} 했어요! ${title}`,
+  });
+}
+
+// 작은 칭찬: 누르는 것을 막지 않고 잠깐 보였다가 사라진다
+export function miniCheer(text = '참 잘했어요!') {
+  const ov = el('div', { class: 'mini-cheer' }, el('div', { class: 'mini-cheer-text' }, text));
+  confetti(ov, 18);
+  document.body.append(ov);
+  fanfare();
+  speak(text);
+  setTimeout(() => ov.remove(), 2000);
+}
+
+// 모달 창 노드 (큰 화면 위에 뜨는 카드). 화면을 다시 그릴 때마다 새로 만들어 쓴다.
+export function modalNode(title, bodyNode, close, { wide = false } = {}) {
+  const ov = el('div', { class: 'overlay', onclick: (e) => { if (e.target === ov) close(); } },
+    el('div', { class: wide ? 'modal wide' : 'modal' },
+      el('div', { class: 'modal-head' },
+        el('div', { class: 'modal-title' }, title),
+        el('button', { class: 'btn icon', 'aria-label': '닫기', onclick: close }, '✕')),
+      el('div', { class: 'modal-body' }, bodyNode)));
+  return ov;
+}
+
+// body에 바로 붙이는 모달. close 함수를 돌려준다.
+export function openModal(title, bodyNode, opts = {}) {
+  const close = () => { ov.remove(); if (opts.onClose) opts.onClose(); };
+  const ov = modalNode(title, bodyNode, close, opts);
+  document.body.append(ov);
+  return { close, ov };
+}
