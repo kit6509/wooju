@@ -113,8 +113,14 @@ async function start() {
     db.set('settings', 'main', { ...db.get('settings', 'main'), climbEvery5: true });
     ensureBadges(db, todayStr());
   }
+  // 배지를 지금 기록과 맞춘다 (기록이 없는데 남아 있던 배지를 지운다). 자료를 못 불러온 상태에서는 건드리지 않는다.
+  if (db.list('activities').length && db.get('settings', 'main')) ensureBadges(db, todayStr());
   if (current) current.destroy();
   clear(root);
+  // 아이 화면은 분홍색 바탕, 관리자 화면은 보라색 바탕 (style.css의 data-mode)
+  document.documentElement.dataset.mode = mode;
+  const themeMeta = document.querySelector('meta[name="theme-color"]');
+  if (themeMeta) themeMeta.setAttribute('content', mode === 'kid' ? '#b3245f' : '#4b2fa8');
   window.__db = db; // 확인용
   current = mode === 'admin'
     ? mountAdmin(root, db, {

@@ -125,10 +125,16 @@ export function entitledBadges(db) {
   }
   return out;
 }
-// 새로 받을 배지를 만든다. 이미 있는 배지(회수한 것 포함)는 다시 만들지 않는다.
+// 배지를 기록과 맞춘다. 새로 받을 배지는 만들고(회수한 것은 다시 만들지 않음),
+// 기록이 줄어 더는 받을 수 없게 된 배지는 지운다. 그래서 배지 수는 항상 지금 기록과 같다.
 export function ensureBadges(db, today) {
+  const want = new Set();
   for (const b of entitledBadges(db)) {
+    want.add(b.id);
     if (!db.get('badges', b.id)) db.set('badges', b.id, { ...b, achievedOn: today, seenAt: null, revoked: false });
+  }
+  for (const b of db.list('badges')) {
+    if ((b.kind === 'attend' || b.kind === 'climbColor') && !want.has(b.id)) db.del('badges', b.id);
   }
 }
 export function badgeList(db, kind, actId, key) {

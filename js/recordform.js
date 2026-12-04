@@ -17,7 +17,8 @@ export function saveLog(db, act, date, patch, today) {
     return null;
   }
   const next = { ...cur, ...patch, date, activityId: act.id, updatedAt: Date.now() };
-  if (patch.done === false || patch.done === null) next.fun = null;
+  // 안 했어요/취소로 바꾸면 했을 때만 적는 것(재미 얼굴, 클라이밍 푼 문제, 추가 항목)도 함께 지운다
+  if (patch.done === false || patch.done === null) { next.fun = null; next.climbs = {}; next.values = {}; }
   if (patch.done === true || patch.done === null) next.skipReason = null;
   if (next.climbs) {
     const c = {};
@@ -55,6 +56,9 @@ export function recordForm({ db, act, date, today, canEdit, admin = false, previ
       if (await confirmBox('정말 취소할까?')) save({ done: null });
       return;
     }
+    // 했어요에서 안 했어요로 바꾸면 적어 둔 것이 지워지므로 먼저 물어본다
+    const wrote = climbSum(log) > 0 || Object.values(log.values || {}).some((v) => v != null && v !== '');
+    if (canEdit && log.done === true && val === false && wrote && !(await confirmBox('안 했어요로 바꾸면 적어 둔 기록(푼 문제 등)도 지워져요. 바꿀까?'))) return;
     save({ done: val });
   };
 

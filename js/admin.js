@@ -429,7 +429,7 @@ export function mountAdmin(root, db, { onReset, onSwitchRole } = {}) {
       })));
     }
     if (!parts.length) parts.push(el('div', { class: 'empty-note' }, '아직 받은 배지가 없어요'));
-    return el('div', { class: 'stack' }, el('div', { class: 'hint' }, '잘못 받은 배지는 회수해요. 회수한 배지는 다시 생기지 않아요.'), ...parts);
+    return el('div', { class: 'stack' }, el('div', { class: 'hint' }, '배지는 기록에 맞춰 자동으로 생기고, 기록을 지우면 함께 없어져요. 잘못 받은 배지는 회수해요. 회수한 배지는 다시 생기지 않아요.'), ...parts);
   }
 
   // ---------- 스티커 ----------
@@ -459,12 +459,21 @@ export function mountAdmin(root, db, { onReset, onSwitchRole } = {}) {
   // ---------- 보상 ----------
   function rewardsView() {
     const rewards = db.list('rewards').sort((a, b) => (a.order || 0) - (b.order || 0));
+    // 순서 바꾸기: 위아래로 한 칸씩 옮기고 번호를 다시 매긴다 (아이 화면 보상 목록도 이 순서)
+    const move = (i, d) => {
+      const j = i + d;
+      if (j < 0 || j >= rewards.length) return;
+      const arr = [...rewards];
+      [arr[i], arr[j]] = [arr[j], arr[i]];
+      arr.forEach((r, k) => { if (r.order !== k + 1) db.patch('rewards', r.id, { order: k + 1 }); });
+    };
     const gotOf = (r) => db.list('claims').filter((c) => c.status === 'given' && c.rewardId === r.id).length;
-    const edit = section('보상 목록', ...rewards.map((r) => el('div', { class: `field-card${r.hidden ? ' dim' : ''}` },
+    const edit = section('보상 목록', ...rewards.map((r, i) => el('div', { class: `field-card${r.hidden ? ' dim' : ''}` },
       el('small', { class: 'reward-got' }, `받은 횟수 ${gotOf(r)}번`),
       el('div', { class: 'opt-edit' },
         textIn(r.picture, (v) => db.patch('rewards', r.id, { picture: v || '🎁' }), { class: 'f-in emoji', maxLength: 4 }),
-        textIn(r.name, (v) => db.patch('rewards', r.id, { name: v || '보상' }), { placeholder: '보상 이름' })),
+        textIn(r.name, (v) => db.patch('rewards', r.id, { name: v || '보상' }), { placeholder: '보상 이름' }),
+        btn('▲', () => move(i, -1), 'icon'), btn('▼', () => move(i, 1), 'icon')),
       field('필요한 스티커', numIn(r.cost, (n) => db.patch('rewards', r.id, { cost: n }))),
       el('div', { class: 'row gap' },
         btn(r.hidden ? '다시 보이기' : '숨기기', () => db.patch('rewards', r.id, { hidden: !r.hidden })),

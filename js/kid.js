@@ -401,7 +401,8 @@ export function mountKid(root, db, { preview = false } = {}) {
           }
           box.append(dots);
         } else {
-          box.append(el('span', { class: 'chip', style: { background: act.color || '#8a6ce0' } }, log.fun ? face(log.fun, 22) : '✅'));
+          // 한 날은 체크 표시 대신 활동 그림에 색을 채워서 보여 준다 (해야 하는 날은 같은 그림이 회색)
+          box.append(el('span', { class: 'chip did', style: { background: act.color || '#8a6ce0' } }, act.icon));
         }
       } else if (log && log.done === false) {
         const s = L.SKIPS.find((x) => x.id === log.skipReason);
@@ -423,7 +424,7 @@ export function mountKid(root, db, { preview = false } = {}) {
       calendar(cellFn, (d) => { state.modal = { kind: 'record', date: d, actId: act.id }; render(); }, today),
       el('div', { class: 'cal-legend' },
         el('span', { class: 'chip todo' }, act.icon), '해야 해요',
-        el('span', { class: 'chip', style: { background: act.color || '#8a6ce0' } }, '✅'), '했어요'));
+        el('span', { class: 'chip did', style: { background: act.color || '#8a6ce0' } }, act.icon), '했어요'));
     const head = el('section', { class: 'panel act-head', style: { '--ac': act.color || '#8a6ce0' } },
       el('span', { class: 'task-ico' }, act.icon), el('b', {}, act.name),
       el('span', { class: 'act-days' }, (act.days || []).length ? `${(act.days || []).map((d) => DOW_KO[d]).join('·')}요일` : ''));
@@ -440,18 +441,7 @@ export function mountKid(root, db, { preview = false } = {}) {
   // 빈 칸을 누르면 한 번 한 것으로 체크하고, 마지막으로 체크한 칸을 누르면 취소한다. 다 채우면 칭찬 화면이 나온다.
   function homeworkPanel(act) {
     const hw = db.get('homework', act.id);
-    if (!hw) {
-      // 숙제가 없을 때: 회색으로 비활성화해 두고, 관리자가 숙제 있음을 누르면 켜진다
-      const n = L.homeworkTimes(act);
-      const cells = el('div', { class: `hw-cells${n === 1 ? ' single' : ''}` });
-      for (let i = 0; i < n; i++) {
-        cells.append(el('button', { class: 'hw-cell off', disabled: true, 'aria-label': '숙제 없음' }, n === 1 ? '숙제 없음' : i + 1));
-      }
-      return el('section', { class: 'panel hw-panel off' },
-        el('h2', {}, '📚 숙제'),
-        el('div', { class: 'level-sub' }, '숙제 없어요 · 관리자가 숙제를 내면 여기가 켜져요'),
-        cells);
-    }
+    if (!hw) return null; // 숙제가 없으면 칸을 아예 보여 주지 않는다 (관리자가 숙제를 내면 나타난다)
     const done = L.homeworkDone(hw);
     const single = hw.target === 1;
     const step = async (i) => {
