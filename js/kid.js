@@ -6,7 +6,7 @@ import {
 import { face, medal, tape } from './faces.js';
 import * as L from './logic.js';
 import { recordForm, photoImg } from './recordform.js';
-import { celebrate, praiseDone, confirmBox, modalNode, toast, speak } from './ui.js';
+import { celebrate, praiseDone, confirmBox, modalNode, toast, speak, setBackHandler, setBackLevel } from './ui.js';
 import { qrSvg, joinLink } from './qr.js';
 
 const qrCache = new Map();
@@ -18,6 +18,15 @@ async function cachedQr(text, px) {
 
 export function mountKid(root, db, { preview = false } = {}) {
   const state = { tab: 'all', month: monthOf(todayStr()), modal: null, photo: null };
+  // 뒤로 가기: 사진 → 기록 창 → 날짜 창 순서로 한 단계씩 닫는다 (미리보기는 관리자 화면이 쓰므로 건드리지 않는다)
+  const levelOf = () => (state.modal ? (state.modal.kind === 'record' && state.modal.from === 'date' ? 2 : 1) : 0) + (state.photo ? 1 : 0);
+  const backOne = () => {
+    if (state.photo) state.photo = null;
+    else if (state.modal && state.modal.kind === 'record' && state.modal.from === 'date') state.modal = { kind: 'date', date: state.modal.date };
+    else state.modal = null;
+    render();
+  };
+  if (!preview) setBackHandler(backOne);
   let destroyed = false;
   let timer = null;
 
@@ -590,6 +599,7 @@ export function mountKid(root, db, { preview = false } = {}) {
     if (destroyed) return;
     const a = document.activeElement;
     if (a && root.contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && !a.readOnly) return;
+    if (!preview) setBackLevel(levelOf());
     const today = todayStr();
     const acts = L.activities(db);
     if (state.tab !== 'all' && state.tab !== 'stickers' && !acts.some((x) => x.id === state.tab)) state.tab = 'all';

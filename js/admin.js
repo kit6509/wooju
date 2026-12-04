@@ -5,7 +5,7 @@ import {
 import { face, medal, tape } from './faces.js';
 import * as L from './logic.js';
 import { recordForm } from './recordform.js';
-import { celebrate, praiseDone, confirmBox, toast, speak } from './ui.js';
+import { celebrate, praiseDone, confirmBox, toast, speak, setBackHandler, setBackLevel } from './ui.js';
 import { qrSvg, joinLink } from './qr.js';
 import { mountKid } from './kid.js';
 
@@ -27,6 +27,7 @@ export function mountAdmin(root, db, { onReset, onSwitchRole } = {}) {
   const top = () => state.stack[state.stack.length - 1];
   const go = (v) => { state.stack.push(v); render(); };
   const back = () => { if (state.stack.length > 1) state.stack.pop(); render(); };
+  setBackHandler(back);
   const setRoot = (name) => { state.stack = [{ name }]; render(); };
   const main = () => db.get('settings', 'main') || {};
   const senderName = () => main().senderName || '엄마';
@@ -548,6 +549,7 @@ export function mountAdmin(root, db, { onReset, onSwitchRole } = {}) {
     const act = document.activeElement;
     if (act && root.contains(act) && /^(INPUT|TEXTAREA|SELECT)$/.test(act.tagName) && !act.readOnly) { pendingRender = true; return; }
     pendingRender = false;
+    setBackLevel(state.stack.length - 1);
     if (v.name === 'preview' && previewHandle) return; // 미리보기는 스스로 갱신한다
     stopPreview();
 

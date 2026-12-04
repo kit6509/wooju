@@ -140,3 +140,30 @@ export function openModal(title, bodyNode, opts = {}) {
   document.body.append(ov);
   return { close, ov };
 }
+
+// ---- 뒤로 가기 버튼: 열린 창을 한 단계씩 닫는다. 처음 화면에서는 그대로 앱을 나간다 ----
+let navDepth = 0; // 앱이 쌓아 둔 기록 수 (열린 창 단계 수와 같아야 한다)
+let navSkip = 0;  // 우리가 history.go로 되돌릴 때 생기는 popstate 수 (무시한다)
+let navBack = null;
+let navReady = false;
+export function setBackHandler(onBack) {
+  navBack = onBack;
+  if (navReady) return;
+  navReady = true;
+  window.addEventListener('popstate', () => {
+    if (navSkip > 0) { navSkip--; return; }
+    if (navDepth <= 0) return;
+    navDepth--;
+    if (navBack) navBack();
+  });
+}
+// 지금 열린 창 단계 수에 맞춰 기록을 쌓거나 되돌린다
+export function setBackLevel(level) {
+  while (navDepth < level) { history.pushState({ wooju: navDepth + 1 }, ''); navDepth++; }
+  if (navDepth > level) {
+    const n = navDepth - level;
+    navDepth = level;
+    navSkip += 1; // history.go는 여러 단계를 한 번에 되돌려도 popstate는 한 번만 온다
+    history.go(-n);
+  }
+}
