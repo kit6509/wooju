@@ -1,5 +1,5 @@
 // 서비스 워커: 인터넷이 되면 항상 최신 파일을, 안 되면 저장해 둔 파일을 쓴다.
-const CACHE = 'wooju-v1';
+const CACHE = 'wooju-v2';
 const PRECACHE = [
   './', 'index.html', 'manifest.webmanifest', 'css/style.css',
   'js/app.js', 'js/admin.js', 'js/kid.js', 'js/recordform.js', 'js/db.js', 'js/logic.js', 'js/ui.js',
@@ -31,4 +31,16 @@ self.addEventListener('fetch', (e) => {
       }
       return res;
     }).catch(() => caches.match(req).then((r) => r || caches.match('index.html'))));
+});
+
+// 알림을 누르면: 열려 있는 앱이 있으면 그 앱을 앞으로 가져와 해당 화면을 열고, 없으면 새로 연다
+self.addEventListener('notificationclick', (e) => {
+  e.notification.close();
+  const view = (e.notification.data || {}).view || '';
+  e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((list) => {
+    for (const c of list) {
+      if ('focus' in c) { c.postMessage({ type: 'wooju-open', view }); return c.focus(); }
+    }
+    return self.clients.openWindow('./' + (view ? '#open=' + view : ''));
+  }));
 });
