@@ -149,6 +149,14 @@ async function cloudBackend(familyKey) {
           }, (err) => { reportError(err); done(c); });
         }
         setTimeout(resolve, 10000); // 오프라인에서 너무 오래 기다리지 않기
+        // 화면을 내려 뒀다가 다시 열면 연결이 멈춰 있을 수 있다. 다시 연결해서 그동안 바뀐 것을 바로 받는다.
+        let hiddenAt = 0;
+        document.addEventListener('visibilitychange', () => {
+          if (document.hidden) { hiddenAt = Date.now(); return; }
+          if (Date.now() - hiddenAt < 3000) return;
+          fs.disableNetwork(db).then(() => fs.enableNetwork(db)).catch(() => {});
+        });
+        window.addEventListener('online', () => { fs.enableNetwork(db).catch(() => {}); });
       });
     },
     write: (col, id, obj) => fs.setDoc(ref(col, id), obj),

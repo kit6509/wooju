@@ -5,7 +5,7 @@ import {
 import { face, medal, tape } from './faces.js';
 import * as L from './logic.js';
 import { recordForm } from './recordform.js';
-import { celebrate, praiseDone, confirmBox, toast, speak, setBackHandler, setBackLevel } from './ui.js';
+import { celebrate, praiseDone, confirmBox, toast, speak, setBackHandler, setBackLevel, typingIn } from './ui.js';
 import { qrSvg, joinLink } from './qr.js';
 import { mountKid } from './kid.js';
 
@@ -28,6 +28,9 @@ export function mountAdmin(root, db, { onReset, onSwitchRole } = {}) {
   const go = (v) => { state.stack.push(v); render(); };
   const back = () => { if (state.stack.length > 1) state.stack.pop(); render(); };
   setBackHandler(back);
+  // 알림을 눌러 들어오면 오늘 화면(부탁 목록)을 연다
+  const onOpen = () => setRoot('today');
+  window.addEventListener('wooju-open', onOpen);
   const setRoot = (name) => { state.stack = [{ name }]; render(); };
   const main = () => db.get('settings', 'main') || {};
   const senderName = () => main().senderName || '엄마';
@@ -57,15 +60,20 @@ export function mountAdmin(root, db, { onReset, onSwitchRole } = {}) {
     return d;
   };
 
-  // ---------- 스티커 주기 ----------
-  function giveSticker(date, folded = false) {
+  // ---------- 스티커 주기 (pick이면 날짜를 골라 어떤 날이든 붙일 수 있다) ----------
+  function giveSticker(date, folded = false, pick = folded) {
+    const day = pick ? (state.giveDate || date) : date;
     const note = el('input', { type: 'text', class: 'f-in', placeholder: '한마디 (선택)', value: state.stickerNote, onchange: (e) => { state.stickerNote = e.target.value.trim(); } });
     const kids = [
+      pick ? field('붙일 날짜', el('input', {
+        type: 'date', class: 'f-in', value: day,
+        onchange: (e) => { state.giveDate = e.target.value || date; e.target.blur(); render(); },
+      })) : null,
       el('div', { class: 'opts' }, L.STICKER_SHAPES.map((s) =>
         el('button', { class: 'opt' + (state.stickerShape === s ? ' on' : ''), onclick: () => { state.stickerShape = s; render(); } }, s))),
       note,
-      btn(dateLabel(date) + '에 붙이기', () => {
-        db.set('stickers', uid(), { shape: state.stickerShape, date, note: note.value.trim() || null, createdAt: Date.now(), seenAt: null });
+      btn(dateLabel(day) + '에 붙이기', () => {
+        db.set('stickers', uid(), { shape: state.stickerShape, date: day, note: note.value.trim() || null, createdAt: Date.now(), seenAt: null });
         state.stickerNote = '';
         toast('스티커를 붙였어요. 아이 화면에서 축하해요');
       }, 'primary big'),
@@ -73,39 +81,62 @@ export function mountAdmin(root, db, { onReset, onSwitchRole } = {}) {
     return folded ? foldPanel('⭐ 칭찬 스티커 주기', 'giveOpen', ...kids) : section('⭐ 칭찬 스티커 주기', ...kids);
   }
 
-  // ---------- 숙제 (관리자가 "숙제 있음"을 체크하면 아이 화면에 숙제 칸이 생긴다) ----------
-  function homeworkSection() {
+  // ---------- 숙제 (날짜를 골라 낸다. 숙제 날짜가 되면 아이 화면에 숙제 칸이 생긴다) ----------
+  function homeworkSection(date, folded) {
+    const day = folded ? (state.hwDate || date) : date;
     const rows = L.activities(db).map((a) => {
-      const hw = db.get('homework', a.id);
+      const hw = L.homeworkOn(db, a.id, day);
       const give = () => {
-        db.set('homework', a.id, L.newHomework(a, L.homeworkTimes(a), Date.now()));
-        toast(`${a.name} 숙제를 냈어요`);
+        db.set('homework', hw ? hw.id : L.homeworkId(a.id, day), L.newHomework(a, L.homeworkTimes(a), Date.now(), day));
+        toast(a.name + ' 숙제를 냈어요 (' + dateLabel(day) + ')');
       };
       const remove = async () => {
         if (hw.count > 0 && !L.homeworkDone(hw) && !(await confirmBox('하던 숙제를 없앨까요?'))) return;
-        db.del('homework', a.id);
+        db.del('homework', hw.id);
       };
       let state1; let ctrls;
       if (!hw) {
         state1 = '숙제 없음';
         ctrls = [numIn(L.homeworkTimes(a), (n) => updAct(a, { homeworkTimes: Math.min(L.HOMEWORK_MAX, n) })), el('span', { class: 'hw-unit' }, '번'), btn('숙제 있음', give, 'primary')];
       } else if (L.homeworkDone(hw)) {
-        state1 = hw.target > 1 ? `✅ ${hw.target}번 다 했어요` : '✅ 했어요';
+        state1 = hw.target > 1 ? '✅ ' + hw.target + '번 다 했어요' : '✅ 했어요';
         ctrls = [btn('새 숙제', give, 'primary'), btn('숙제 없음', remove)];
       } else {
-        state1 = hw.target > 1 ? `📚 ${hw.count}/${hw.target}번 했어요` : '📚 아직 안 했어요';
+        state1 = hw.target > 1 ? '📚 ' + hw.count + '/' + hw.target + '번 했어요' : '📚 아직 안 했어요';
         ctrls = [btn('숙제 없음', remove)];
       }
-      return el('div', { class: `claim hw-row${hw ? ' on' : ''}` },
+      return el('div', { class: 'claim hw-row' + (hw ? ' on' : '') },
         el('span', { class: 'reward-pic' }, a.icon),
-        el('span', { class: 'reward-name' }, a.name, el('small', {}, ` ${state1}`)),
+        el('span', { class: 'reward-name' }, a.name, el('small', {}, ' ' + state1)),
         ...ctrls);
     });
     if (!rows.length) return null;
-    const active = L.activities(db).filter((a) => { const h = db.get('homework', a.id); return h && !L.homeworkDone(h); }).length;
-    return foldPanel('📚 숙제' + (active ? ' · 진행 중 ' + active : ''), 'hwOpen',
-      el('div', { class: 'hint' }, '"숙제 있음"을 누르면 아이 화면에 숙제 칸이 생겨요. 횟수가 1이면 한 번 체크, 10이면 연습할 때마다 한 칸씩 체크해요.'),
-      ...rows);
+    // 다른 날짜에 낸 숙제 가운데 아직 안 끝난 것도 여기서 보고 없앨 수 있다
+    const others = db.list('homework')
+      .filter((h) => L.homeworkDate(h) !== day && !L.homeworkDone(h) && db.get('activities', h.activityId))
+      .sort((x, y) => L.homeworkDate(x).localeCompare(L.homeworkDate(y)))
+      .map((h) => {
+        const a = db.get('activities', h.activityId);
+        return el('div', { class: 'claim hw-row on' },
+          el('span', { class: 'reward-pic' }, a.icon),
+          el('span', { class: 'reward-name' }, a.name,
+            el('small', {}, ' ' + dateLabel(L.homeworkDate(h)) + (h.target > 1 ? ' · ' + h.count + '/' + h.target + '번' : ' · 아직 안 했어요'))),
+          btn('없애기', async () => { if (await confirmBox('이 숙제를 없앨까요?')) db.del('homework', h.id); }));
+      });
+    const kids = [
+      folded ? field('숙제 날짜', el('input', {
+        type: 'date', class: 'f-in', value: day,
+        onchange: (e) => { state.hwDate = e.target.value || date; e.target.blur(); render(); },
+      })) : null,
+      el('div', { class: 'hint' }, '"숙제 있음"을 누르면 그 날짜부터 아이 화면에 숙제 칸이 생겨요. 지난 날이나 앞날도 고를 수 있어요. 횟수가 1이면 한 번 체크, 10이면 연습할 때마다 한 칸씩 체크해요.'),
+      ...rows,
+      others.length ? el('h3', { class: 'sub-h' }, '다른 날 숙제 (아직 안 끝남)') : null,
+      ...others,
+    ];
+    const active = db.list('homework').filter((h) => !L.homeworkDone(h)).length;
+    return folded
+      ? foldPanel('📚 숙제' + (active ? ' · 진행 중 ' + active : ''), 'hwOpen', ...kids)
+      : section('📚 숙제 · ' + dateLabel(day), ...kids);
   }
 
   // ---------- 스티커 요청 (아이가 빈 칸을 눌러 부탁한 것) ----------
@@ -190,6 +221,7 @@ export function mountAdmin(root, db, { onReset, onSwitchRole } = {}) {
         db, act, date: v.date, today, canEdit: true, admin: true, senderName: senderName(),
       })));
     } else parts.push(el('div', { class: 'empty-note' }, '활동이 없어요. 활동 탭에서 추가해요'));
+    parts.push(homeworkSection(v.date, false));
     parts.push(giveSticker(v.date));
     return el('div', { class: 'stack' }, ...parts);
   }
@@ -237,7 +269,7 @@ export function mountAdmin(root, db, { onReset, onSwitchRole } = {}) {
     if (!list.children.length) list.append(el('div', { class: 'empty-note' }, '오늘은 정해진 활동이 없어요'));
     parts.push(section('오늘 · ' + dateLabel(today), list,
       btn('다른 날 기록 고치기', () => setRoot('records'))));
-    parts.push(homeworkSection());
+    parts.push(homeworkSection(today, true));
     parts.push(giveSticker(today, true));
     return el('div', { class: 'stack' }, ...parts);
   }
@@ -368,7 +400,7 @@ export function mountAdmin(root, db, { onReset, onSwitchRole } = {}) {
         if (!(await confirmBox(`'${act.name}'과 그 기록·배지를 모두 지울까요? 되돌릴 수 없어요`, { yes: '지우기', no: '그만' }))) return;
         for (const l of L.logsOf(db, act.id)) db.del('logs', l.id);
         for (const b of db.list('badges').filter((x) => x.actId === act.id)) db.del('badges', b.id);
-        db.del('homework', act.id);
+        for (const h of db.list('homework').filter((x) => x.activityId === act.id)) db.del('homework', h.id);
         db.del('activities', act.id);
         state.stack = [{ name: 'acts' }];
         render();
@@ -448,7 +480,7 @@ export function mountAdmin(root, db, { onReset, onSwitchRole } = {}) {
       section('스티커·보상을 부탁받는 사람',
         el('div', { class: 'hint' }, '아이가 스티커나 보상을 부탁하면 "○○에게 부탁했어요"라고 나와요.'),
         field('이름', textIn(main().stickerParent || L.DEFAULT_STICKER_PARENT, (t) => db.set('settings', 'main', { ...main(), stickerParent: t || L.DEFAULT_STICKER_PARENT })))),
-      giveSticker(today),
+      giveSticker(today, false, true),
       section('붙인 스티커', ...list.map((s) => el('div', { class: 'claim' },
         el('span', { class: 'reward-pic' }, s.shape || '⭐'),
         el('span', { class: 'reward-name' }, dateLabel(s.date), el('small', {}, s.note ? ` ${s.note}` : '')),
@@ -535,7 +567,14 @@ export function mountAdmin(root, db, { onReset, onSwitchRole } = {}) {
   }
 
   function settingsView() {
+    const perm = 'Notification' in window ? Notification.permission : 'none';
     const parts = [
+      section('알림',
+        el('div', { class: 'hint' }, '아이가 스티커나 보상을 부탁하면 이 폰에 알려 줘요. 앱 화면을 내려 둔 동안에 오고, 앱을 완전히 닫으면 오지 않아요.'),
+        perm === 'granted' ? el('span', { class: 'pill' }, '🔔 알림이 켜져 있어요')
+          : perm === 'denied' ? el('div', { class: 'empty-note' }, '이 기기에서 알림이 막혀 있어요. 브라우저(앱) 설정에서 알림을 허용해요')
+            : perm === 'none' ? el('div', { class: 'empty-note' }, '이 기기는 알림을 쓸 수 없어요')
+              : btn('🔔 알림 켜기', () => { Promise.resolve(Notification.requestPermission()).then(() => render()).catch(() => {}); }, 'primary')),
       section('한마디 보내는 이름',
         field('아이에게 보이는 이름', textIn(senderName(), (t) => db.set('settings', 'main', { ...main(), senderName: t || '엄마' })))),
       qrBlock('📱 태블릿 연결 QR', 'kid', '아이 태블릿 Chrome에서 이 앱 주소를 열고, 처음 화면에서 이 QR을 찍거나 아래 주소를 붙여 넣어요.'),
@@ -562,8 +601,7 @@ export function mountAdmin(root, db, { onReset, onSwitchRole } = {}) {
   function render() {
     if (destroyed) return;
     const v = top();
-    const act = document.activeElement;
-    if (act && root.contains(act) && /^(INPUT|TEXTAREA|SELECT)$/.test(act.tagName) && !act.readOnly) { pendingRender = true; return; }
+    if (typingIn(root, render)) { pendingRender = true; return; }
     pendingRender = false;
     setBackLevel(state.stack.length - 1);
     if (v.name === 'preview' && previewHandle) return; // 미리보기는 스스로 갱신한다
@@ -617,5 +655,5 @@ export function mountAdmin(root, db, { onReset, onSwitchRole } = {}) {
   root.addEventListener('focusout', () => setTimeout(() => { if (pendingRender) render(); }, 60));
   render();
   void addDays; void speak;
-  return { destroy() { destroyed = true; unsub(); stopPreview(); clear(root); } };
+  return { destroy() { destroyed = true; unsub(); stopPreview(); window.removeEventListener('wooju-open', onOpen); clear(root); } };
 }

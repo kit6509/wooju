@@ -167,3 +167,24 @@ export function setBackLevel(level) {
     history.go(-n);
   }
 }
+
+// ---- 입력 중에는 화면을 다시 그리지 않는다 ----
+// 다만 입력 칸에 커서만 남아 있고 5초 넘게 아무것도 치지 않으면, 값을 저장(blur)하고 다시 그린다.
+// (폰에서는 입력을 끝내도 커서가 칸에 남아서, 다른 기기에서 온 부탁이 화면에 안 나오던 문제)
+let lastTyped = 0;
+const markTyped = () => { lastTyped = Date.now(); };
+window.addEventListener('input', markTyped, true);
+window.addEventListener('focusin', markTyped, true);
+let typingTimer = null;
+export function typingIn(root, retry) {
+  const a = document.activeElement;
+  if (!a || !root.contains(a) || !/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) || a.readOnly) return false;
+  const idle = Date.now() - lastTyped;
+  if (idle < 5000) {
+    clearTimeout(typingTimer);
+    typingTimer = setTimeout(retry, 5000 - idle + 50);
+    return true;
+  }
+  a.blur(); // 바뀐 값은 여기서 저장된다
+  return false;
+}

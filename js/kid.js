@@ -6,7 +6,7 @@ import {
 import { face, medal, tape } from './faces.js';
 import * as L from './logic.js';
 import { recordForm, photoImg } from './recordform.js';
-import { celebrate, praiseDone, confirmBox, modalNode, toast, speak, setBackHandler, setBackLevel } from './ui.js';
+import { celebrate, praiseDone, confirmBox, modalNode, toast, speak, setBackHandler, setBackLevel, typingIn } from './ui.js';
 import { qrSvg, joinLink } from './qr.js';
 
 const qrCache = new Map();
@@ -27,6 +27,9 @@ export function mountKid(root, db, { preview = false } = {}) {
     render();
   };
   if (!preview) setBackHandler(backOne);
+  // 알림을 눌러 들어오면 칭찬스티커 탭을 연다
+  const onOpen = () => { state.tab = 'stickers'; state.modal = null; render(); };
+  if (!preview) window.addEventListener('wooju-open', onOpen);
   let destroyed = false;
   let timer = null;
 
@@ -141,16 +144,16 @@ export function mountKid(root, db, { preview = false } = {}) {
     if (!todays.length) cards.append(el('div', { class: 'empty-note' }, '오늘은 정해진 활동이 없어요'));
     // 숙제가 있는 활동: 누르면 그 활동 탭의 숙제 칸으로 간다
     const hwCards = el('div', { class: 'task-cards hw-cards' });
-    for (const a of acts) {
-      const hw = db.get('homework', a.id);
-      if (!hw) continue;
+    for (const hw of L.homeworkVisible(db, today)) {
+      const a = acts.find((x) => x.id === hw.activityId);
+      if (!a) continue;
       const done = L.homeworkDone(hw);
       hwCards.append(el('button', {
         class: `task ${done ? 'done' : 'none'}`, style: { '--ac': a.color || '#8a6ce0' },
         onclick: () => { state.tab = a.id; render(); },
       },
       el('span', { class: 'task-ico' }, '📚'),
-      el('span', { class: 'task-name' }, `${a.icon} ${a.name} 숙제`),
+      el('span', { class: 'task-name' }, `${a.icon} ${a.name} 숙제${L.homeworkDate(hw) === today ? '' : ` (${dateLabel(L.homeworkDate(hw))})`}`),
       el('span', { class: 'task-state' }, done ? '다 했어요' : hw.target > 1 ? `${hw.count}/${hw.target}번` : '아직이야')));
     }
     const wk = L.weekStatus(db, L.weekStart(today));
@@ -194,7 +197,6 @@ export function mountKid(root, db, { preview = false } = {}) {
 
   // ---------- 칭찬스티커 탭 ----------
   function stickerTab(today) {
-    const sum = L.stickerSummary(db);
     const bd = L.stickerBoard(db);
     const grid = el('div', { class: 'board' });
     const pendingN = db.list('stickerRequests').filter((r) => r.status === 'pending').length; // 기다리는 부탁 수 (여러 개 가능)
@@ -207,11 +209,17 @@ export function mountKid(root, db, { preview = false } = {}) {
     };
     for (let i = 0; i < bd.size; i++) {
       const s = bd.filled[i];
+      const hold = i < bd.hold; // 쓰겠다고 부탁해서 확인을 기다리는 스티커 (앞에서부터)
       grid.append(s
         ? el('button', {
-          class: 'board-cell on', title: dateLabel(s.date),
-          onclick: () => { speak(s.note || '칭찬 스티커'); toast(s.note ? `${dateLabel(s.date)} · ${s.note}` : dateLabel(s.date)); },
-        }, el('span', { class: 'board-shape' }, s.shape || '⭐'), el('span', { class: 'board-date' }, `${Number(s.date.slice(5, 7))}/${dayNum(s.date)}`))
+          class: `board-cell on${hold ? ' hold' : ''}`, title: dateLabel(s.date),
+          // 별을 누르면 그 스티커를 쓰겠다고 부탁하는 창이 열린다
+          onclick: () => {
+            if (hold) { speak(`${stickerParent()} 확인을 기다려요`); toast(`${stickerParent()} 확인을 기다리는 스티커예요`); return; }
+            state.modal = { kind: 'use', stickerId: s.id }; render();
+          },
+        }, el('span', { class: 'board-shape' }, s.shape || '⭐'),
+        el('span', { class: 'board-date' }, hold ? '⏳ 기다려요' : `${Number(s.date.slice(5, 7))}/${dayNum(s.date)}`))
         : el('button', { class: `board-cell empty${i >= bd.filled.length && i < bd.filled.length + pendingN ? ' wait' : ''}`, onclick: ask },
           el('span', { class: 'board-no' }, i >= bd.filled.length && i < bd.filled.length + pendingN ? '⏳' : i + 1)));
     }
@@ -220,18 +228,13 @@ export function mountKid(root, db, { preview = false } = {}) {
       el('section', { class: 'panel' },
         el('h2', {}, `칭찬 스티커판${bd.index ? ` · ${bd.index + 1}번째 판` : ''}`),
         el('div', { class: 'level-sub' }, full ? '🎉 판을 다 채웠어요!' : `${bd.filled.length} / ${bd.size}칸`),
-        el('div', { class: 'hint' }, pendingN ? `⏳ ${stickerParent()}에게 ${pendingN}개 부탁했어요. 기다려요` : '빈 칸을 누르면 스티커를 부탁할 수 있어요'),
+        el('div', { class: 'hint' }, pendingN ? `⏳ ${stickerParent()}에게 ${pendingN}개 부탁했어요. 기다려요` : '별을 누르면 스티커를 쓸 수 있고, 빈 칸을 누르면 스티커를 부탁할 수 있어요'),
         el('div', { class: 'progress' }, el('div', { class: 'progress-fill', style: { width: `${(bd.filled.length / bd.size) * 100}%`, background: '#ffc83d' } })),
         grid),
       el('div', { class: 'col' },
-        el('section', { class: 'panel sticker-box' },
-          el('h2', {}, '쓸 수 있는 스티커'),
-          el('div', { class: 'sticker-count' }, el('span', { class: 'big-star' }, '⭐'), el('b', {}, sum.available), '개'),
-          el('div', { class: 'level-sub' }, `지금까지 받은 스티커 ${sum.earned}개${bd.completed ? ` · 다 채운 판 ${bd.completed}개` : ''}`),
-          null),
         el('section', { class: 'panel' },
           el('h2', {}, '🎁 보상 목록'),
-          el('div', { class: 'hint' }, '스티커를 모으면 보상으로 바꿀 수 있어요'),
+          el('div', { class: 'hint' }, '스티커를 쓰면 가장 먼저 받은 스티커부터 판에서 없어져요'),
           rewardList())));
   }
 
@@ -433,42 +436,44 @@ export function mountKid(root, db, { preview = false } = {}) {
     if (act.kind === 'climbing') right.push(levelCard(act), colorBadgePanel(act), ...climbStats(act, today));
     right.push(...generalStats(act, today));
     return el('div', { class: 'two-col' },
-      el('div', { class: 'col' }, head, homeworkPanel(act), form, calPanel),
+      el('div', { class: 'col' }, head, homeworkPanel(act, today), form, calPanel),
       el('div', { class: 'col' }, ...right.filter(Boolean)));
   }
 
   // ---------- 숙제 칸 ----------
   // 빈 칸을 누르면 한 번 한 것으로 체크하고, 마지막으로 체크한 칸을 누르면 취소한다. 다 채우면 칭찬 화면이 나온다.
-  function homeworkPanel(act) {
-    const hw = db.get('homework', act.id);
-    if (!hw) return null; // 숙제가 없으면 칸을 아예 보여 주지 않는다 (관리자가 숙제를 내면 나타난다)
-    const done = L.homeworkDone(hw);
-    const single = hw.target === 1;
-    const step = async (i) => {
-      if (preview) { toast('미리보기에서는 바뀌지 않아요'); return; }
-      const cur = db.get('homework', act.id);
-      if (!cur) return;
-      if (i >= cur.count) {
-        const next = L.homeworkStep(cur, 1, Date.now());
-        db.set('homework', act.id, next);
-        if (!L.homeworkDone(next)) speak(`${next.count}번`);
-      } else if (i === cur.count - 1) {
-        if (await confirmBox('정말 취소할까?')) db.set('homework', act.id, L.homeworkStep(cur, -1, Date.now()));
+  function homeworkPanel(act, today) {
+    // 숙제가 없으면 칸을 아예 보여 주지 않는다 (관리자가 숙제를 내면 나타난다). 날짜가 다른 숙제는 한 칸씩 따로 보인다.
+    return L.homeworkVisible(db, today, act.id).map((hw) => {
+      const done = L.homeworkDone(hw);
+      const single = hw.target === 1;
+      const day = L.homeworkDate(hw);
+      const step = async (i) => {
+        if (preview) { toast('미리보기에서는 바뀌지 않아요'); return; }
+        const cur = db.get('homework', hw.id);
+        if (!cur) return;
+        if (i >= cur.count) {
+          const next = L.homeworkStep(cur, 1, Date.now());
+          db.set('homework', hw.id, next);
+          if (!L.homeworkDone(next)) speak(`${next.count}번`);
+        } else if (i === cur.count - 1) {
+          if (await confirmBox('정말 취소할까?')) db.set('homework', hw.id, L.homeworkStep(cur, -1, Date.now()));
+        }
+      };
+      const cells = el('div', { class: `hw-cells${single ? ' single' : ''}` });
+      for (let i = 0; i < hw.target; i++) {
+        const on = i < hw.count;
+        cells.append(el('button', {
+          class: `hw-cell${on ? ' on' : ''}${i === hw.count ? ' next' : ''}`, onclick: () => step(i),
+          'aria-label': single ? '숙제 했어요' : `${i + 1}번`,
+        }, single ? (on ? '✅ 숙제 했어요' : '👍 숙제 했어요') : (on ? '✅' : i + 1)));
       }
-    };
-    const cells = el('div', { class: `hw-cells${single ? ' single' : ''}` });
-    for (let i = 0; i < hw.target; i++) {
-      const on = i < hw.count;
-      cells.append(el('button', {
-        class: `hw-cell${on ? ' on' : ''}${i === hw.count ? ' next' : ''}`, onclick: () => step(i),
-        'aria-label': single ? '숙제 했어요' : `${i + 1}번`,
-      }, single ? (on ? '✅ 숙제 했어요' : '👍 숙제 했어요') : (on ? '✅' : i + 1)));
-    }
-    return el('section', { class: 'panel hw-panel' },
-      el('h2', {}, '📚 숙제'),
-      el('div', { class: 'level-sub' }, done ? '🎉 숙제를 다 했어요!'
-        : single ? '숙제를 다 하면 눌러요' : `${hw.count} / ${hw.target}번 · 한 번 할 때마다 한 칸씩 눌러요`),
-      cells);
+      return el('section', { class: 'panel hw-panel' },
+        el('h2', {}, day === today ? '📚 숙제' : `📚 숙제 · ${dateLabel(day)}`),
+        el('div', { class: 'level-sub' }, done ? '🎉 숙제를 다 했어요!'
+          : single ? '숙제를 다 하면 눌러요' : `${hw.count} / ${hw.target}번 · 한 번 할 때마다 한 칸씩 눌러요`),
+        cells);
+    });
   }
 
   // ---------- 창 ----------
@@ -510,7 +515,8 @@ export function mountKid(root, db, { preview = false } = {}) {
     const pending = db.list('claims').filter((c) => c.status === 'pending');
     const rewards = db.list('rewards').filter((r) => !r.hidden).sort((a, b) => (a.order || 0) - (b.order || 0));
     for (const r of rewards) {
-      const waiting = pending.some((c) => c.rewardId === r.id);
+      // 같은 보상을 여러 번 부탁할 수 있다 (승인을 기다리지 않아도 됨). 기다리는 보상만큼은 쓸 수 있는 스티커에서 이미 빠져 있다.
+      const waiting = pending.filter((c) => c.rewardId === r.id).length;
       const free = sum.available;
       const enough = free >= r.cost;
       const got = db.list('claims').filter((c) => c.status === 'given' && c.rewardId === r.id).length;
@@ -519,20 +525,29 @@ export function mountKid(root, db, { preview = false } = {}) {
         el('span', { class: 'reward-name' }, r.name, el('small', {}, ` ⭐ ${r.cost}개`),
           el('div', { class: 'progress sm' }, el('div', { class: 'progress-fill', style: { width: `${Math.min(1, free / Math.max(1, r.cost)) * 100}%`, background: '#ffc83d' } })),
           el('small', { class: 'reward-have' }, enough ? '다 모았어요!' : `${free} / ${r.cost}개`),
-          el('small', { class: 'reward-got' }, `받은 횟수 ${got}번`)),
-        waiting
-          ? el('span', { class: 'pill' }, '아빠 확인 기다리는 중 ⏳')
-          : el('button', {
-            class: 'btn big primary', disabled: !enough || preview,
-            onclick: () => {
-              db.set('claims', uid(), { rewardId: r.id, name: r.name, picture: r.picture || '🎁', cost: r.cost, status: 'pending', createdAt: Date.now(), seenAt: null });
-              speak(`받고 싶어요! ${stickerParent()}한테 말해요`);
-              toast(`${stickerParent()}에게 알렸어요`);
-            },
-          }, enough ? '받고 싶어요' : `${r.cost - free}개 더 모아요`)));
+          el('small', { class: 'reward-got' }, `받은 횟수 ${got}번`),
+          waiting ? el('small', { class: 'reward-wait' }, `⏳ ${waiting}개 ${stickerParent()} 확인 기다리는 중`) : null),
+        el('button', {
+          class: 'btn big primary', disabled: !enough || preview,
+          onclick: () => {
+            db.set('claims', uid(), { rewardId: r.id, name: r.name, picture: r.picture || '🎁', cost: r.cost, status: 'pending', createdAt: Date.now(), seenAt: null });
+            speak(`받고 싶어요! ${stickerParent()}한테 말해요`);
+            toast(`${stickerParent()}에게 알렸어요`);
+          },
+        }, enough ? (waiting ? '또 받고 싶어요' : '받고 싶어요') : `${r.cost - free}개 더 모아요`)));
     }
     if (!rewards.length) body.append(el('div', { class: 'empty-note' }, '아직 보상이 없어요. 관리자 폰에서 추가해요'));
     return body;
+  }
+
+  // 스티커판의 별을 눌렀을 때: 그 스티커를 어디에 쓸지 고른다
+  function useModal(m) {
+    const s = db.get('stickers', m.stickerId);
+    return el('div', { class: 'use-modal' },
+      s ? el('div', { class: 'use-head' }, el('span', { class: 'board-shape' }, s.shape || '⭐'),
+        el('span', {}, `${dateLabel(s.date)}에 받았어요${s.note ? ` · ${s.note}` : ''}`)) : null,
+      el('div', { class: 'hint' }, `받고 싶은 보상을 고르면 ${stickerParent()}에게 부탁해요. 여러 번 부탁할 수 있어요`),
+      rewardList());
   }
 
   function qrModal() {
@@ -566,11 +581,11 @@ export function mountKid(root, db, { preview = false } = {}) {
     tabs.append(mk('all', '🏠', '전체', null));
     for (const a of acts) {
       const n = L.badgeCount(db, 'attend', a.id);
-      const hw = db.get('homework', a.id);
+      const hw = L.homeworkVisible(db, todayStr(), a.id).find((h) => !L.homeworkDone(h));
       tabs.append(mk(a.id, a.icon, a.name, n, hw && !L.homeworkDone(hw) ? `🏅 ${n} 📚` : null));
     }
     // 칭찬스티커 탭은 활동 탭들 맨 뒤에 둔다
-    tabs.append(mk('stickers', '⭐', '칭찬스티커', 0, `⭐ ${L.stickerSummary(db).available}`));
+    tabs.append(mk('stickers', '⭐', '칭찬스티커', 0, `⭐ ${L.stickerBoard(db).total}`));
 
     const right = el('div', { class: 'top-right' });
     if (!preview) {
@@ -587,8 +602,7 @@ export function mountKid(root, db, { preview = false } = {}) {
 
   function render() {
     if (destroyed) return;
-    const a = document.activeElement;
-    if (a && root.contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && !a.readOnly) return;
+    if (typingIn(root, render)) return;
     if (!preview) setBackLevel(levelOf());
     const today = todayStr();
     const acts = L.activities(db);
@@ -624,6 +638,7 @@ export function mountKid(root, db, { preview = false } = {}) {
         const act = db.get('activities', m.actId);
         node = modalNode(`${act ? act.icon + ' ' + act.name : ''} · ${dateLabel(m.date)}`, recordModal(m, today), close, { wide: true });
       } else if (m.kind === 'qr') node = modalNode('관리자 연결', qrModal(), close);
+      else if (m.kind === 'use') node = modalNode('⭐ 스티커 쓰기', useModal(m), close, { wide: true });
       if (node) {
         root.append(node);
         const mb = node.querySelector('.modal-body');
@@ -816,7 +831,7 @@ export function mountKid(root, db, { preview = false } = {}) {
   render();
 
   return {
-    destroy() { destroyed = true; unsub(); clearTimeout(timer); clear(root); },
+    destroy() { destroyed = true; unsub(); clearTimeout(timer); window.removeEventListener('wooju-open', onOpen); clear(root); },
     refresh: render,
     // 관리자 미리보기에서 축하 화면을 시험해 볼 때 쓴다
     previewCelebrations: null,

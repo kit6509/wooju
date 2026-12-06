@@ -128,6 +128,10 @@ async function start() {
       onSwitchRole: () => { localStorage.setItem(LS_MODE, 'kid'); start(); },
     })
     : mountKid(root, db);
+  watchNews(db, mode);
+  askNotify();
+  // 알림을 눌러 새로 열린 경우: 알림이 가리킨 화면으로 간다
+  openFromHash();
   if (mode === 'kid' && db.mode === 'local') {
     // 체험 모드에서는 아이 화면 구석에서 관리자 화면으로 돌아갈 수 있게 한다
     window.__backToAdmin = () => { localStorage.setItem(LS_MODE, 'admin'); start(); };
@@ -138,6 +142,61 @@ window.addEventListener('db-error', (e) => {
   console.error(e.detail);
   toast('저장 중 문제가 생겼어요. 인터넷을 확인해요');
 });
+
+// ---- 새 소식 알림 ----
+// 관리자: 아이가 스티커·보상을 부탁하면 알린다. 아이: 보상이나 스티커를 받으면 알린다.
+// 앱이 보이는 동안에는 화면 안에서(관리자는 작은 알림글), 화면을 내려 둔 동안에는 기기 알림으로 알린다.
+// 앱을 완전히 닫은 동안의 알림은 서버가 있어야 해서 여기서는 하지 않는다.
+let stopNews = null;
+function watchNews(db, mode) {
+  if (stopNews) stopNews();
+  const items = () => (mode === 'admin'
+    ? [
+      ...db.list('stickerRequests').filter((r) => r.status === 'pending').map((r) => ({ id: `req_${r.id}`, title: '⭐ 스티커 부탁이 왔어요', body: '눌러서 확인해요' })),
+      ...db.list('claims').filter((c) => c.status === 'pending').map((c) => ({ id: `claim_${c.id}`, title: '🎁 보상 부탁이 왔어요', body: `${c.picture || '🎁'} ${c.name} (스티커 ${c.cost}개)` })),
+    ]
+    : [
+      ...db.list('claims').filter((c) => c.status === 'given' && !c.seenAt).map((c) => ({ id: `given_${c.id}`, title: '🎁 보상을 받았어요!', body: `${c.picture || '🎁'} ${c.name}` })),
+      ...db.list('stickers').filter((s) => !s.seenAt).map((s) => ({ id: `stk_${s.id}`, title: '⭐ 칭찬 스티커를 받았어요!', body: s.note || '눌러서 확인해요' })),
+    ]);
+  const seen = new Set(items().map((it) => it.id)); // 앱을 열 때 이미 있던 것은 알리지 않는다
+  stopNews = db.subscribe(() => {
+    for (const it of items()) {
+      if (seen.has(it.id)) continue;
+      seen.add(it.id);
+      announce(it, mode);
+    }
+  });
+}
+async function announce(it, mode) {
+  if (window.__notifyHook) window.__notifyHook(it); // 확인용
+  if (!document.hidden) { if (mode === 'admin') toast(it.title); return; }
+  if (!('Notification' in window) || Notification.permission !== 'granted' || !('serviceWorker' in navigator)) return;
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    await reg.showNotification(it.title, {
+      body: it.body, tag: it.id, icon: 'icons/icon-192.png', badge: 'icons/icon-192.png',
+      data: { view: mode === 'admin' ? 'today' : 'stickers' },
+    });
+  } catch (e) { /* 알림을 띄우지 못해도 앱은 그대로 쓴다 */ }
+}
+// 알림 허락은 처음 화면을 누를 때 한 번만 묻는다 (브라우저가 누른 직후에만 물을 수 있게 한다)
+function askNotify() {
+  if (!('Notification' in window) || Notification.permission !== 'default' || localStorage.getItem('kid.notifAsked')) return;
+  const once = () => {
+    window.removeEventListener('pointerup', once);
+    localStorage.setItem('kid.notifAsked', '1');
+    try { Promise.resolve(Notification.requestPermission()).catch(() => {}); } catch (e) { /* 지원하지 않는 기기 */ }
+  };
+  window.addEventListener('pointerup', once);
+}
+
+function openFromHash() {
+  const open = /#open=(\w+)/.exec(location.hash);
+  if (!open) return;
+  history.replaceState(null, '', location.pathname);
+  window.dispatchEvent(new CustomEvent('wooju-open', { detail: open[1] }));
+}
 
 // ---- 시작 ----
 function handleJoin() {
@@ -152,7 +211,13 @@ function handleJoin() {
   }
   return true;
 }
-window.addEventListener('hashchange', handleJoin);
+window.addEventListener('hashchange', () => { if (!handleJoin()) openFromHash(); });
+// 알림을 누르면 서비스 워커가 열려 있는 앱에 어느 화면을 열지 알려 준다
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.addEventListener('message', (e) => {
+    if (e.data && e.data.type === 'wooju-open') window.dispatchEvent(new CustomEvent('wooju-open', { detail: e.data.view }));
+  });
+}
 if (!handleJoin()) start();
 
 if ('serviceWorker' in navigator) {

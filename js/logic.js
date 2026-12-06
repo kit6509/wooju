@@ -145,13 +145,19 @@ export function badgeList(db, kind, actId, key) {
 export const badgeCount = (db, kind, actId, key) => badgeList(db, kind, actId, key).length;
 
 // 칭찬스티커판: 받은 순서대로 칸을 채우고, 칸이 다 차면 다음 판으로 넘어간다.
+// 보상에 쓴 스티커는 가장 먼저 받은 것부터 판에서 없어진다. 아빠 확인을 기다리는 보상만큼은
+// 그다음 앞쪽 스티커를 "기다리는 중"(hold)으로 표시한다. 그래서 판에 보이는 스티커가 곧 남은 스티커다.
 export function stickerBoard(db) {
   const main = db.get('settings', 'main') || {};
   const size = Math.min(200, Math.max(5, Math.floor(+main.stickerBoardSize) || DEFAULT_BOARD_SIZE));
   const all = db.list('stickers').sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0) || (a.date || '').localeCompare(b.date || ''));
-  const total = all.length;
+  const spent = Math.min(all.length, db.list('claims').filter((c) => c.status === 'given').reduce((s, c) => s + (+c.cost || 0), 0));
+  const left = all.slice(spent);
+  const total = left.length;
   const index = total === 0 ? 0 : Math.floor((total - 1) / size);
-  return { size, total, index, completed: index + (total > 0 && total % size === 0 ? 1 : 0), filled: all.slice(index * size, (index + 1) * size) };
+  const filled = left.slice(index * size, (index + 1) * size);
+  const hold = Math.min(filled.length, Math.max(0, Math.min(total, pendingCost(db)) - index * size));
+  return { size, total, earned: all.length, spent, index, completed: index + (total > 0 && total % size === 0 ? 1 : 0), filled, hold };
 }
 
 // ---- 이번 주 모두 완료 ----
@@ -187,8 +193,24 @@ export function weekStatus(db, monday) {
 export const HOMEWORK_MAX = 30;
 export const homeworkTimes = (act) =>
   Math.min(HOMEWORK_MAX, Math.max(1, Math.floor(+act.homeworkTimes) || (act.id === 'piano' ? 10 : 1)));
-export const newHomework = (act, target, now) =>
-  ({ activityId: act.id, target: Math.min(HOMEWORK_MAX, Math.max(1, Math.floor(+target) || 1)), count: 0, createdAt: now, doneAt: null, seenAt: null });
+const dayOf = (ts) => new Date((+ts || 0) + 9 * 3600000).toISOString().slice(0, 10); // 한국 시간 날짜
+// 숙제 날짜(그 숙제를 하는 날). 관리자가 어떤 날이든 골라서 낼 수 있다. 날짜 없이 저장된 예전 숙제는 낸 날로 본다.
+export const homeworkDate = (hw) => hw.date || dayOf(hw.createdAt);
+export const homeworkId = (actId, date) => `${date}_${actId}`;
+export const newHomework = (act, target, now, date) =>
+  ({ activityId: act.id, date: date || dayOf(now), target: Math.min(HOMEWORK_MAX, Math.max(1, Math.floor(+target) || 1)), count: 0, createdAt: now, doneAt: null, seenAt: null });
+// 그 활동의 그 날짜 숙제 (없으면 null)
+export function homeworkOn(db, actId, date) {
+  return db.list('homework').find((h) => h.activityId === actId && homeworkDate(h) === date) || null;
+}
+// 아이 화면에 보이는 숙제: 숙제 날짜가 오늘이거나 지났고, 아직 다 안 했거나 오늘 숙제이거나 오늘 끝낸 것.
+// 앞날 숙제는 그날이 되면 보이고, 지난 숙제는 다 할 때까지 남는다.
+export function homeworkVisible(db, today, actId) {
+  return db.list('homework')
+    .filter((h) => (!actId || h.activityId === actId) && homeworkDate(h) <= today
+      && (!homeworkDone(h) || homeworkDate(h) === today || (!!h.doneAt && dayOf(h.doneAt) === today)))
+    .sort((a, b) => homeworkDate(a).localeCompare(homeworkDate(b)) || (a.createdAt || 0) - (b.createdAt || 0));
+}
 export const homeworkDone = (hw) => !!hw && hw.count >= hw.target;
 // 한 번 체크(+1)하거나 취소(-1)한 뒤의 숙제. 다 채우면 doneAt이 생기고, 다시 줄이면 축하를 다시 볼 수 있게 지운다.
 export function homeworkStep(hw, delta, now) {
