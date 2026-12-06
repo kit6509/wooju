@@ -424,3 +424,13 @@ body { position: fixed; inset: 0; width: 100%; }
 
 /* 활동 달력: 한 날은 회색 그림과 같은 크기로 색을 채운다 */
 .cell .chip.did { width: 30px; height: 30px; }
+
+/* 스티커판: 별을 누르면 쓸 수 있다. 쓰겠다고 부탁한 별은 흐리게(기다리는 중) */
+.board-cell.on { cursor: pointer; }
+.board-cell.on:active { transform: scale(.95); }
+.board-cell.hold { border-style: dashed; background: #fffdf3; }
+.board-cell.hold .board-shape { opacity: .35; }
+.board-cell.hold .board-date { color: #a87a00; }
+.use-head { display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: 18px; margin-bottom: 6px; }
+.reward-wait { display: block; color: #a87a00; font-weight: 800; }
+.sub-h { font-size: 13px; color: var(--sub); margin: 10px 0 4px; }
