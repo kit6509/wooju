@@ -234,7 +234,7 @@ export function mountKid(root, db, { preview = false } = {}) {
       el('div', { class: 'col' },
         el('section', { class: 'panel' },
           el('h2', {}, '🎁 보상 목록'),
-          el('div', { class: 'hint' }, '스티커를 쓰면 가장 먼저 받은 스티커부터 판에서 없어져요'),
+          el('div', { class: 'hint' }, '스티커를 쓰면 맨 앞 스티커부터 판에서 없어져요'),
           rewardList())));
   }
 

@@ -144,20 +144,32 @@ export function badgeList(db, kind, actId, key) {
 }
 export const badgeCount = (db, kind, actId, key) => badgeList(db, kind, actId, key).length;
 
-// 칭찬스티커판: 받은 순서대로 칸을 채우고, 칸이 다 차면 다음 판으로 넘어간다.
-// 보상에 쓴 스티커는 가장 먼저 받은 것부터 판에서 없어진다. 아빠 확인을 기다리는 보상만큼은
+// 칭찬스티커판: 날짜 순서대로 칸을 채우고, 칸이 다 차면 다음 판으로 넘어간다.
+// 보상에 쓴 스티커는 맨 앞(가장 이른 날짜) 것부터 판에서 없어진다. 아빠 확인을 기다리는 보상만큼은
 // 그다음 앞쪽 스티커를 "기다리는 중"(hold)으로 표시한다. 그래서 판에 보이는 스티커가 곧 남은 스티커다.
 export function stickerBoard(db) {
   const main = db.get('settings', 'main') || {};
   const size = Math.min(200, Math.max(5, Math.floor(+main.stickerBoardSize) || DEFAULT_BOARD_SIZE));
-  const all = db.list('stickers').sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0) || (a.date || '').localeCompare(b.date || ''));
-  const spent = Math.min(all.length, db.list('claims').filter((c) => c.status === 'given').reduce((s, c) => s + (+c.cost || 0), 0));
-  const left = all.slice(spent);
+  // 스티커는 붙인 날짜 순서로 놓는다 (지난 날짜로 나중에 준 스티커도 그 날짜 자리에 들어간다)
+  const left = db.list('stickers').sort((a, b) => (a.date || '').localeCompare(b.date || '') || (a.createdAt || 0) - (b.createdAt || 0));
+  const earned = left.length;
+  // 보상을 준 순서대로, 그때 이미 있던 스티커 가운데 맨 앞 것부터 없앤다.
+  // (나중에 지난 날짜로 준 스티커가 예전에 쓴 것으로 처리되어 사라지지 않게 한다)
+  const given = db.list('claims').filter((c) => c.status === 'given').sort((a, b) => (a.givenAt || 0) - (b.givenAt || 0));
+  for (const c of given) {
+    let need = Math.floor(+c.cost || 0);
+    const at = c.givenAt || 0;
+    for (let i = 0; i < left.length && need > 0;) {
+      if ((left[i].createdAt || 0) <= at) { left.splice(i, 1); need--; } else i++;
+    }
+    while (need > 0 && left.length) { left.shift(); need--; }
+  }
+  const spent = earned - left.length;
   const total = left.length;
   const index = total === 0 ? 0 : Math.floor((total - 1) / size);
   const filled = left.slice(index * size, (index + 1) * size);
   const hold = Math.min(filled.length, Math.max(0, Math.min(total, pendingCost(db)) - index * size));
-  return { size, total, earned: all.length, spent, index, completed: index + (total > 0 && total % size === 0 ? 1 : 0), filled, hold };
+  return { size, total, earned, spent, index, completed: index + (total > 0 && total % size === 0 ? 1 : 0), filled, hold };
 }
 
 // ---- 이번 주 모두 완료 ----
