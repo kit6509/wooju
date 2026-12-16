@@ -1,9 +1,9 @@
 // 서비스 워커: 인터넷이 되면 항상 최신 파일을, 안 되면 저장해 둔 파일을 쓴다.
-const CACHE = 'wooju-v2';
+const CACHE = 'wooju-v3';
 const PRECACHE = [
   './', 'index.html', 'manifest.webmanifest', 'css/style.css',
   'js/app.js', 'js/admin.js', 'js/kid.js', 'js/recordform.js', 'js/db.js', 'js/logic.js', 'js/ui.js',
-  'js/util.js', 'js/faces.js', 'js/photo.js', 'js/qr.js', 'js/seed.js', 'js/firebase-config.js',
+  'js/util.js', 'js/faces.js', 'js/photo.js', 'js/qr.js', 'js/seed.js', 'js/firebase-config.js', 'js/push.js',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png', 'icons/apple-touch-icon.png',
 ];
 
