@@ -610,11 +610,12 @@ export function mountKid(root, db, { preview = false } = {}) {
     const pct = (m) => `${L.timePos(r, m) * 100}%`;
     const bar = el('div', { class: 'tbar' });
     bar.append(el('div', { class: 'tbar-past', style: { width: pct(now) } }));
-    // 30분마다 눈금, 정시에는 글자
+    // 30분마다 눈금과 글자 (정시는 크게, 30분 눈금은 아래 줄에 작게)
     for (let m = Math.ceil(a / 30) * 30; m <= b; m += 30) {
       const hour = m % 60 === 0;
       bar.append(el('div', { class: `tbar-tick${hour ? ' hour' : ''}`, style: { left: pct(m) } }));
-      if (hour) bar.append(el('div', { class: 'tbar-hour', style: { left: pct(m) } }, L.timeLabel(L.fromMin(m), night)));
+      bar.append(el('div', { class: hour ? 'tbar-hour' : 'tbar-half', style: { left: pct(m) } },
+        L.routineTickLabel(L.fromMin(m), night)));
     }
     for (const e of L.sortedEvents(r)) {
       const m = L.toMin(e.time);

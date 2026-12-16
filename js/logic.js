@@ -350,6 +350,26 @@ export function timeLabel(t, night = false) {
   const hh = h > 12 ? h - 12 : h;
   return `${night && h >= 12 ? '저녁 ' : ''}${hh}시${m ? ` ${m}분` : ''}`;
 }
+// 아침미션 · 잠자기 시각은 30분 단위로 고른다
+export const ROUTINE_STEP_MIN = 30;
+// 고른 시각을 가까운 30분 눈금에 맞춘다 ("08:17" → "08:30"). 이미 저장된 시각은 건드리지 않는다.
+export function snapRoutineTime(t) {
+  const step = ROUTINE_STEP_MIN;
+  const n = Math.round(toMin(t) / step) * step;
+  return fromMin(Math.min(24 * 60 - step, Math.max(0, n)));
+}
+// 시간 바 눈금 글자: 정시는 "8시"(잠자기 탭은 "저녁 8시"), 30분 눈금은 "8시 30분"
+export function routineTickLabel(t, night = false) {
+  return timeLabel(t, night && toMin(t) % 60 === 0);
+}
+// 새 일정의 기본 시각: 시작 + 1시간을 30분 눈금에 올림하고 끝을 넘지 않는다
+export function routineNewEventTime(r) {
+  const [a, b] = routineRange(r);
+  const step = ROUTINE_STEP_MIN;
+  const top = Math.floor(b / step) * step;
+  const t = Math.min(Math.ceil((a + 60) / step) * step, top);
+  return fromMin(t >= a ? t : a);
+}
 // 시간 바의 시작·끝(분). 끝이 시작보다 같거나 이르면 한 시간 뒤로 본다.
 export function routineRange(r) {
   const a = toMin(r.start); let b = toMin(r.end);

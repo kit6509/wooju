@@ -578,8 +578,8 @@ export function mountAdmin(root, db, { onReset, onSwitchRole } = {}) {
     const r = L.routine(db, kind);
     const save = (patch) => { const { kind: _k, ...rest } = r; db.set('settings', L.routineDocId(kind), { ...rest, ...patch }); };
     const timeIn = (value, onChange) => el('input', {
-      type: 'time', class: 'f-in rt-time', value, step: 300,
-      onchange: (e) => { if (e.target.value) onChange(e.target.value); e.target.blur(); },
+      type: 'time', class: 'f-in rt-time', value, step: L.ROUTINE_STEP_MIN * 60,
+      onchange: (e) => { if (e.target.value) onChange(L.snapRoutineTime(e.target.value)); e.target.blur(); },
     });
     // 그림 고르기: 그림을 누르면 아래에 고를 그림들이 펼쳐진다
     const iconPick = (key, icon, onPick) => {
@@ -630,13 +630,13 @@ export function mountAdmin(root, db, { onReset, onSwitchRole } = {}) {
           if (await confirmBox(`오늘 ${r.name} 기록을 지울까요?`)) db.del('routineDays', L.routineDayId(today, kind));
         }) : null),
       section('⏰ 시간 바',
-        el('div', { class: 'hint' }, '아이 화면 맨 위에 이 시간만큼 가로 바로 보여 주고, 지금 시각을 표시해요.'),
+        el('div', { class: 'hint' }, '아이 화면 맨 위에 이 시간만큼 가로 바로 보여 주고, 지금 시각을 표시해요. 시작·끝과 일정 시각은 30분 단위로 골라요.'),
         field('시작', timeIn(r.start, (t) => save({ start: t }))),
         field('끝', timeIn(r.end, (t) => save({ end: t })))),
       section('📍 시간 바에 표시할 일정',
         el('div', { class: 'hint' }, '예: 8시 20분 유치원 등원. 아이 화면에서 "등원까지 몇 분 남았어요"라고 알려 줘요.'),
         ...eventRows,
-        btn('＋ 일정 추가', () => setEvents([...events, { id: uid(), time: L.fromMin(Math.min(L.routineRange(r)[1], L.routineRange(r)[0] + 60)), label: '새 일정', icon: '📍' }]))),
+        btn('＋ 일정 추가', () => setEvents([...events, { id: uid(), time: L.routineNewEventTime(r), label: '새 일정', icon: '📍' }]))),
       section('🧩 미션',
         el('div', { class: 'hint' }, '아이가 그림 카드를 눌러 했어요로 체크해요. 그림을 누르면 바꿀 수 있어요. ✅는 오늘 한 미션이에요.'),
         ...missionRows,
