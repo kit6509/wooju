@@ -3,7 +3,7 @@
 // 바뀔 때마다 db.subscribe 로 등록한 함수가 불린다.
 import { firebaseConfig } from './firebase-config.js';
 
-export const COLS = ['activities', 'logs', 'stickers', 'badges', 'rewards', 'claims', 'stickerRequests', 'homework', 'restDays', 'dayNotes', 'settings', 'routineDays'];
+export const COLS = ['activities', 'logs', 'stickers', 'badges', 'rewards', 'claims', 'stickerRequests', 'homework', 'restDays', 'dayNotes', 'settings', 'routineDays', 'kidMessages'];
 
 export const isCloudConfigured = () =>
   !!(firebaseConfig && firebaseConfig.apiKey && !String(firebaseConfig.apiKey).startsWith('YOUR_'));

@@ -6,6 +6,7 @@ import { seedFamily } from './seed.js';
 import { mountKid } from './kid.js';
 import { mountAdmin } from './admin.js';
 import { toast, confirmBox } from './ui.js';
+import { pushOn } from './push.js';
 
 const root = document.getElementById('app');
 const LS_KEY = 'kid.familyKey';
@@ -170,6 +171,7 @@ function watchNews(db, mode) {
     ? [
       ...db.list('stickerRequests').filter((r) => r.status === 'pending').map((r) => ({ id: `req_${r.id}`, title: '⭐ 스티커 부탁이 왔어요', body: '눌러서 확인해요' })),
       ...db.list('claims').filter((c) => c.status === 'pending').map((c) => ({ id: `claim_${c.id}`, title: '🎁 보상 부탁이 왔어요', body: `${c.picture || '🎁'} ${c.name} (스티커 ${c.cost}개)` })),
+      ...db.list('kidMessages').filter((m) => !m.seenAt).map((m) => ({ id: `talk_${m.id}`, title: `💬 ${m.to === 'dad' ? '아빠' : '엄마'}에게 하고 싶은 말`, body: m.text })),
     ]
     : [
       ...db.list('claims').filter((c) => c.status === 'given' && !c.seenAt).map((c) => ({ id: `given_${c.id}`, title: '🎁 보상을 받았어요!', body: `${c.picture || '🎁'} ${c.name}` })),
@@ -180,13 +182,14 @@ function watchNews(db, mode) {
     for (const it of items()) {
       if (seen.has(it.id)) continue;
       seen.add(it.id);
-      announce(it, mode);
+      announce(it, mode, db);
     }
   });
 }
-async function announce(it, mode) {
+async function announce(it, mode, db) {
   if (window.__notifyHook) window.__notifyHook(it); // 확인용
   if (!document.hidden) { if (mode === 'admin') toast(it.title); return; }
+  if (mode === 'admin' && pushOn(db)) return; // ntfy로 이미 가니 두 번 울리지 않는다
   if (!('Notification' in window) || Notification.permission !== 'granted' || !('serviceWorker' in navigator)) return;
   try {
     const reg = await navigator.serviceWorker.ready;

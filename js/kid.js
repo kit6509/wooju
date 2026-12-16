@@ -8,6 +8,7 @@ import * as L from './logic.js';
 import { recordForm, photoImg } from './recordform.js';
 import { celebrate, praiseDone, confirmBox, modalNode, toast, speak, setBackHandler, setBackLevel, typingIn } from './ui.js';
 import { qrSvg, joinLink } from './qr.js';
+import { sendPush, pushConf } from './push.js';
 
 const qrCache = new Map();
 async function cachedQr(text, px) {
@@ -43,6 +44,8 @@ export function mountKid(root, db, { preview = false } = {}) {
   // ---------- 기본 계산 ----------
   const senderName = () => (db.get('settings', 'main') || {}).senderName || '엄마';
   // 스티커를 부탁받는 사람 (한마디를 보내는 사람과 따로 정한다)
+  // 활동을 "했어요"로 바꾸면: 칭찬 화면 + 부모 폰 알림
+  const doneAct = (a) => { cheers.push(a); sendPush(db, 'done', `✅ ${a.icon} ${a.name} 했어요`, '아이가 오늘 기록을 남겼어요'); };
   const stickerParent = () => (db.get('settings', 'main') || {}).stickerParent || L.DEFAULT_STICKER_PARENT;
   const canEdit = (date, today) => !preview && L.canEditDate('kid', date, today);
   // 가족을 만든 주의 월요일 이전에는 해야 하는 날을 표시하지 않는다
@@ -185,7 +188,7 @@ export function mountKid(root, db, { preview = false } = {}) {
         el('div', { class: 'note-text' }, n.text),
         el('button', { class: 'btn', onclick: () => { speak(n.text); if (!n.seenAt && !preview) db.patch('dayNotes', n.id, { seenAt: Date.now() }); } }, '🔊 다시 듣기')))) : null;
 
-    return el('div', { class: 'two-col' }, left, el('div', { class: 'col' }, notePanel, todayPanel, badgePanel(acts)));
+    return el('div', { class: 'two-col' }, left, el('div', { class: 'col' }, notePanel, talkPanel(), todayPanel, badgePanel(acts)));
   }
 
   // 내 활동: 활동마다 배지 수와 다음 배지까지 남은 횟수를 보여 주고, 누르면 그 활동 화면으로 간다
@@ -444,7 +447,7 @@ export function mountKid(root, db, { preview = false } = {}) {
       el('h2', {}, `오늘 기록 · ${dateLabel(today)}`),
       recordForm({
         db, act, date: today, today, canEdit: canEdit(today, today), preview, senderName: senderName(),
-        onPhoto: (pid) => { state.photo = pid; render(); }, onDone: (a) => cheers.push(a),
+        onPhoto: (pid) => { state.photo = pid; render(); }, onDone: doneAct,
       }));
     const calPanel = el('section', { class: 'panel cal-panel' },
       calendar(cellFn, (d) => { state.modal = { kind: 'record', date: d, actId: act.id }; render(); }, today),
@@ -528,7 +531,7 @@ export function mountKid(root, db, { preview = false } = {}) {
     if (!act) return el('div', {}, '활동을 찾을 수 없어요');
     return recordForm({
       db, act, date: m.date, today, canEdit: canEdit(m.date, today), preview, senderName: senderName(),
-      onPhoto: (pid) => { state.photo = pid; render(); }, onDone: (a) => cheers.push(a),
+      onPhoto: (pid) => { state.photo = pid; render(); }, onDone: doneAct,
     });
   }
 
@@ -555,6 +558,7 @@ export function mountKid(root, db, { preview = false } = {}) {
           class: 'btn big primary', disabled: !enough || preview,
           onclick: () => {
             db.set('claims', uid(), { rewardId: r.id, name: r.name, picture: r.picture || '🎁', cost: r.cost, status: 'pending', createdAt: Date.now(), seenAt: null });
+            sendPush(db, 'claim', '🎁 보상 부탁이 왔어요', `${r.picture || '🎁'} ${r.name} (스티커 ${r.cost}개)`);
             speak(`받고 싶어요! ${stickerParent()}한테 말해요`);
             toast(`${stickerParent()}에게 알렸어요`);
           },
@@ -564,12 +568,91 @@ export function mountKid(root, db, { preview = false } = {}) {
     return body;
   }
 
+  // ---------- 하고 싶은 말 (음성으로 적어서 아빠·엄마에게 보내기) ----------
+  const TALK_TO = { dad: { name: '아빠', icon: '👨' }, mom: { name: '엄마', icon: '👩' } };
+  const SR = typeof window !== 'undefined' ? (window.SpeechRecognition || window.webkitSpeechRecognition) : null;
+  let talkRec = null;
+  function talkPanel() {
+    const open = (to) => {
+      if (preview) { toast('미리보기에서는 보낼 수 없어요'); return; }
+      state.modal = { kind: 'talk', to, text: '', listening: false }; render();
+      speak(`${TALK_TO[to].name}에게 하고 싶은 말을 해 봐요`);
+    };
+    return el('section', { class: 'panel talk-panel' },
+      el('h2', {}, '💬 하고 싶은 말'),
+      el('div', { class: 'talk-btns' },
+        ...Object.keys(TALK_TO).map((to) => el('button', { class: `talk-btn ${to}`, onclick: () => open(to) },
+          el('span', { class: 'talk-ico' }, TALK_TO[to].icon), el('span', {}, `${TALK_TO[to].name}에게`)))));
+  }
+  function showTalkText(m, interim = '') {
+    const box = root.querySelector('.talk-text');
+    if (!box) return;
+    const t = (m.text + (interim ? ' ' + interim : '')).trim();
+    box.textContent = t || '🎤 마이크를 누르고 말해요';
+    box.classList.toggle('empty', !t);
+  }
+  function stopListen(abort = false) {
+    const r = talkRec;
+    talkRec = null;
+    if (r) { try { abort ? r.abort() : r.stop(); } catch (e) { /* 이미 멈춤 */ } }
+  }
+  function startListen(m) {
+    if (!SR) { toast('이 기기에서는 말로 적기가 안 돼요'); return; }
+    if (talkRec) { stopListen(); return; }
+    const rec = new SR();
+    rec.lang = 'ko-KR'; rec.interimResults = true; rec.continuous = false; rec.maxAlternatives = 1;
+    rec.onresult = (e) => {
+      let fin = '', mid = '';
+      for (let i = e.resultIndex; i < e.results.length; i++) {
+        const t = e.results[i][0].transcript;
+        if (e.results[i].isFinal) fin += t; else mid += t;
+      }
+      if (fin) m.text = (m.text ? m.text + ' ' : '') + fin.trim();
+      showTalkText(m, mid);
+    };
+    rec.onerror = (e) => {
+      if (e.error === 'not-allowed' || e.error === 'service-not-allowed') toast('마이크를 쓸 수 있게 허락해 주세요');
+      else if (e.error === 'no-speech') toast('잘 안 들렸어요. 다시 말해 봐요');
+      else if (e.error === 'network') toast('인터넷이 연결돼야 말로 적을 수 있어요');
+    };
+    rec.onend = () => { if (talkRec === rec) talkRec = null; m.listening = false; render(); };
+    talkRec = rec;
+    m.listening = true;
+    try { rec.start(); } catch (e) { talkRec = null; m.listening = false; toast('지금은 들을 수 없어요. 다시 눌러 봐요'); }
+    render();
+  }
+  function talkModal(m) {
+    const who = TALK_TO[m.to];
+    const send = async () => {
+      const text = (m.text || '').trim();
+      if (!text) { toast('먼저 마이크를 누르고 말해요'); return; }
+      stopListen(true);
+      db.set('kidMessages', uid(), { to: m.to, text, createdAt: Date.now(), seenAt: null });
+      const c = pushConf(db) || {};
+      sendPush(db, 'message', `💬 ${who.name}에게 하고 싶은 말`, c.showText === false ? '아이가 하고 싶은 말을 보냈어요' : text);
+      state.modal = null; render();
+      celebrate({ title: `${who.name}에게 보냈어요!`, sub: text, visual: el('div', { class: 'big-emoji' }, '💌'), say: `${who.name}에게 보냈어요` });
+    };
+    const text = (m.text || '').trim();
+    return el('div', { class: 'talk-modal' },
+      el('div', { class: `talk-text${text ? '' : ' empty'}` }, text || '🎤 마이크를 누르고 말해요'),
+      SR ? el('button', { class: `talk-mic${m.listening ? ' on' : ''}`, onclick: () => startListen(m), 'aria-label': '말하기' },
+        el('span', { class: 'talk-mic-ico' }, m.listening ? '👂' : '🎤'),
+        el('span', {}, m.listening ? '듣고 있어요… (누르면 멈춰요)' : (text ? '더 말하기' : '눌러서 말하기')))
+        : el('div', { class: 'empty-note' }, '이 기기에서는 말로 적기가 안 돼요. Chrome에서 열어 주세요'),
+      el('div', { class: 'row gap talk-actions' },
+        el('button', { class: 'btn big', disabled: !text, onclick: () => speak(m.text) }, '🔊 들어보기'),
+        el('button', { class: 'btn big', disabled: !text, onclick: () => { m.text = ''; render(); } }, '🗑️ 지우기'),
+        el('button', { class: 'btn big primary', disabled: !text || m.listening, onclick: send }, `📨 ${who.name}에게 보내기`)));
+  }
+
   // 스티커 부탁: 받고 싶은 모양을 골라서 부탁한다
   function askModal() {
     const pendingN = db.list('stickerRequests').filter((r) => r.status === 'pending').length;
     const pick = (shape) => {
       db.set('stickerRequests', uid(), { status: 'pending', shape, createdAt: Date.now(), seenAt: null });
       state.modal = null; render();
+      sendPush(db, 'request', '⭐ 스티커 부탁이 왔어요', '아이가 칭찬 스티커를 받고 싶대요');
       speak(`${stickerParent()}에게 부탁했어요`);
       toast(`${stickerParent()}에게 부탁했어요`);
     };
@@ -674,6 +757,7 @@ export function mountKid(root, db, { preview = false } = {}) {
       const p = L.routineProgress(db, today, kind);
       if (p.all) {
         const ev = L.nextEvent(r, nowMin());
+        sendPush(db, 'routine', `${r.icon || (kind === 'night' ? '🌙' : '☀️')} ${r.name} 다 했어요`, ev ? `${ev.label} 전에 미션 ${p.total}개를 모두 했어요` : `미션 ${p.total}개를 모두 했어요`);
         celebrate({
           title: '미션 완료!', sub: ev ? `${ev.label} 전에 다 했어요` : `${r.name}을 다 했어요`,
           visual: el('div', { class: 'big-emoji' }, kind === 'night' ? '🌟' : '🏆'),
@@ -760,6 +844,7 @@ export function mountKid(root, db, { preview = false } = {}) {
     root.append(wrap);
 
     const m = state.modal;
+    if (talkRec && !(m && m.kind === 'talk')) stopListen(true); // 창을 닫으면 듣기도 멈춘다
     if (m) {
       const close = () => {
         state.modal = m.from === 'date' ? { kind: 'date', date: m.date } : null;
@@ -773,6 +858,7 @@ export function mountKid(root, db, { preview = false } = {}) {
       } else if (m.kind === 'qr') node = modalNode('관리자 연결', qrModal(), close);
       else if (m.kind === 'use') node = modalNode('⭐ 스티커 쓰기', useModal(m), close, { wide: true });
       else if (m.kind === 'ask') node = modalNode('⭐ 스티커 부탁하기', askModal(), close, { wide: true });
+      else if (m.kind === 'talk') node = modalNode(`${TALK_TO[m.to].icon} ${TALK_TO[m.to].name}에게 하고 싶은 말`, talkModal(m), close, { wide: true });
       if (node) {
         root.append(node);
         const mb = node.querySelector('.modal-body');
@@ -876,6 +962,7 @@ export function mountKid(root, db, { preview = false } = {}) {
               visual: medal({ fill: c.hex, icon: '★', size: 150 }), say: `${c.name} 배지를 받았어요! 축하해요`,
             };
           }
+          sendPush(db, 'badge', `🏅 ${opts.title.replace(/!$/, '')}를 받았어요`, `${act.icon} ${act.name} · ${opts.sub}`);
           await celebrate(opts);
         }
         db.patch('badges', b.id, { seenAt: Date.now() });
@@ -972,7 +1059,7 @@ export function mountKid(root, db, { preview = false } = {}) {
   }, 10000);
 
   return {
-    destroy() { destroyed = true; unsub(); clearTimeout(timer); clearInterval(clockTick); window.removeEventListener('wooju-open', onOpen); clear(root); },
+    destroy() { destroyed = true; unsub(); clearTimeout(timer); clearInterval(clockTick); stopListen(true); window.removeEventListener('wooju-open', onOpen); clear(root); },
     refresh: render,
     // 관리자 미리보기에서 축하 화면을 시험해 볼 때 쓴다
     previewCelebrations: null,

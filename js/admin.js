@@ -8,6 +8,7 @@ import { recordForm } from './recordform.js';
 import { celebrate, praiseDone, confirmBox, toast, speak, setBackHandler, setBackLevel, typingIn } from './ui.js';
 import { qrSvg, joinLink } from './qr.js';
 import { mountKid } from './kid.js';
+import { PUSH_EVENTS, PUSH_SERVER, makeTopic, pushConf, sendPush } from './push.js';
 
 const EMOJIS = ['🤸', '🎨', '🧗', '🏊', '🎹', '⚽', '🥋', '🩰', '🎻', '📚', '🚴', '🏃', '🎤', '🧩', '🎾', '🏀'];
 const SECTION_TITLE = {
@@ -277,6 +278,76 @@ export function mountAdmin(root, db, { onReset, onSwitchRole } = {}) {
       list.length ? el('div', { class: 'note-list' }, list.map((n) => noteItem(n, false))) : null);
   }
 
+  // ---------- 아이가 보낸 말 ----------
+  const TALK_NAME = { dad: '👨 아빠에게', mom: '👩 엄마에게' };
+  const timeOf = (ts) => {
+    const d = new Date(ts || 0);
+    return `${d.getMonth() + 1}월 ${d.getDate()}일 ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  };
+  function kidMessagesSection() {
+    const all = db.list('kidMessages').filter((m) => m.text).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    if (!all.length) return null;
+    const shown = all.slice(0, state.talkMore ? all.length : 5);
+    const unseen = all.filter((m) => !m.seenAt);
+    // 화면에 보였으면 읽은 것으로 (잠깐 뒤에, 다른 화면으로 바로 넘어가면 그대로 둔다)
+    if (unseen.length && !document.hidden) {
+      setTimeout(() => {
+        if (destroyed || top().name !== 'today' || document.hidden) return;
+        for (const m of unseen) if (db.get('kidMessages', m.id) && !db.get('kidMessages', m.id).seenAt) db.patch('kidMessages', m.id, { seenAt: Date.now() });
+      }, 2500);
+    }
+    return section(`💬 아이가 보낸 말${unseen.length ? ` · 새로 ${unseen.length}개` : ''}`,
+      el('div', { class: 'note-list' }, shown.map((m) => el('div', { class: `note-row talk-row${m.seenAt ? '' : ' new'}` },
+        el('div', { class: 'note-row-text' },
+          el('small', { class: 'note-row-date' }, `${TALK_NAME[m.to] || ''} · ${timeOf(m.createdAt)}`),
+          el('span', {}, m.text)),
+        btn('🔊', () => speak(m.text), 'icon'),
+        btn('✕', async () => {
+          if (!(await confirmBox('이 말을 지울까요?'))) return;
+          db.del('kidMessages', m.id);
+          toast('지웠어요');
+        }, 'icon note-del')))),
+      all.length > shown.length ? btn(`더 보기 (${all.length - shown.length}개)`, () => { state.talkMore = true; render(); }) : null);
+  }
+
+  // ---------- 폰 알림 (ntfy) ----------
+  function pushSection() {
+    const c = pushConf(db);
+    const save = (patchObj) => db.set('settings', 'main', { ...main(), ntfy: { ...(pushConf(db) || {}), ...patchObj } });
+    const intro = el('div', { class: 'hint' }, '앱을 닫아 둬도 이 폰에 알림이 와요. 플레이스토어에서 무료 앱 "ntfy"를 깔고, 아래 채널 이름을 구독하면 돼요. 회원가입은 필요 없어요.');
+    if (!c || !c.topic) {
+      return section('📱 폰 알림 (ntfy)', intro,
+        btn('알림 채널 만들기', () => { save({ on: true, topic: makeTopic(), events: {}, showText: true }); toast('채널을 만들었어요. ntfy 앱에서 구독해 주세요'); }, 'primary big'));
+    }
+    const ev = c.events || {};
+    const toggle = (label, on, fn) => el('button', { class: `opt${on ? ' on' : ''}`, onclick: fn }, on ? '✅ ' : '⬜ ', label);
+    return section('📱 폰 알림 (ntfy)', intro,
+      el('div', { class: 'opts' }, toggle(c.on ? '알림 켜짐' : '알림 꺼짐', !!c.on, () => save({ on: !c.on }))),
+      field('채널 이름', el('div', { class: 'push-topic' },
+        el('code', {}, c.topic),
+        btn('📋 복사', async () => {
+          try { await navigator.clipboard.writeText(c.topic); toast('복사했어요. ntfy 앱에 붙여 넣어요'); } catch (e) { toast('복사하지 못했어요. 글자를 길게 눌러 복사해요'); }
+        }, 'icon-text'))),
+      el('ol', { class: 'push-steps' },
+        el('li', {}, '플레이스토어에서 "ntfy" 앱을 깔아요 (무료)'),
+        el('li', {}, '앱에서 ＋ 를 누르고 위의 채널 이름을 붙여 넣은 뒤 구독해요'),
+        el('li', {}, '아래 "시험 알림 보내기"를 눌러 폰에 알림이 오는지 확인해요')),
+      el('div', { class: 'row gap' },
+        el('a', { class: 'btn', href: `ntfy://${PUSH_SERVER.replace(/^https:\/\//, '')}/${c.topic}` }, 'ntfy 앱에서 바로 구독'),
+        btn('🔔 시험 알림 보내기', async () => {
+          const ok = await sendPush(db, 'test', '🔔 우주 시험 알림', '이 알림이 보이면 연결됐어요', { force: true });
+          toast(ok ? '보냈어요. 폰에 알림이 왔는지 봐요' : '보내지 못했어요. 인터넷을 확인해요');
+        }, 'primary')),
+      el('div', { class: 'q-label' }, '알려 줄 것'),
+      el('div', { class: 'opts' }, PUSH_EVENTS.map((e) => toggle(e.label, ev[e.id] !== false, () => save({ events: { ...ev, [e.id]: ev[e.id] === false } })))),
+      el('div', { class: 'opts' }, toggle('아이가 보낸 말 내용도 알림에 보이기', c.showText !== false, () => save({ showText: c.showText === false }))),
+      el('div', { class: 'hint' }, '채널 이름을 아는 사람은 이 알림을 볼 수 있어요. 다른 사람에게 알려 주지 마세요. 알림이 늦게 오면 폰 설정에서 ntfy 앱의 배터리 최적화를 꺼 주세요. 알림은 아이 태블릿이 인터넷에 연결돼 있을 때 보내져요.'),
+      btn('채널 이름 새로 만들기', async () => {
+        if (!(await confirmBox('채널 이름을 바꿀까요? ntfy 앱에서 새 이름으로 다시 구독해야 해요'))) return;
+        save({ topic: makeTopic() });
+      }));
+  }
+
   // ---------- 오늘 ----------
   function claimCard(c, withGive = true) {
     const sum = L.stickerSummary(db);
@@ -302,6 +373,8 @@ export function mountAdmin(root, db, { onReset, onSwitchRole } = {}) {
       el('div', { class: 'sum' }, el('b', {}, sum.earned), '받은 스티커'),
       el('div', { class: 'sum' }, el('b', {}, sum.available), '쓸 수 있는'),
       el('div', { class: 'sum' }, el('b', {}, db.list('badges').filter((b) => !b.revoked).length), '배지')));
+    const talk = kidMessagesSection();
+    if (talk) parts.push(talk);
     const reqs = requestCards(today);
     if (reqs) parts.push(reqs);
     if (pend.length) parts.push(section('🎁 보상을 기다려요', ...pend.map((c) => claimCard(c))));
@@ -697,11 +770,12 @@ export function mountAdmin(root, db, { onReset, onSwitchRole } = {}) {
     const perm = 'Notification' in window ? Notification.permission : 'none';
     const parts = [
       section('알림',
-        el('div', { class: 'hint' }, '아이가 스티커나 보상을 부탁하면 이 폰에 알려 줘요. 앱 화면을 내려 둔 동안에 오고, 앱을 완전히 닫으면 오지 않아요.'),
+        el('div', { class: 'hint' }, '아이가 스티커나 보상을 부탁하면 이 폰에 알려 줘요. 앱 화면을 내려 둔 동안에 오고, 앱을 완전히 닫으면 오지 않아요. 앱을 닫아도 받으려면 아래 "폰 알림 (ntfy)"을 켜요.'),
         perm === 'granted' ? el('span', { class: 'pill' }, '🔔 알림이 켜져 있어요')
           : perm === 'denied' ? el('div', { class: 'empty-note' }, '이 기기에서 알림이 막혀 있어요. 브라우저(앱) 설정에서 알림을 허용해요')
             : perm === 'none' ? el('div', { class: 'empty-note' }, '이 기기는 알림을 쓸 수 없어요')
               : btn('🔔 알림 켜기', () => { Promise.resolve(Notification.requestPermission()).then(() => render()).catch(() => {}); }, 'primary')),
+      pushSection(),
       section('한마디 보내는 이름',
         field('아이에게 보이는 이름', textIn(senderName(), (t) => db.set('settings', 'main', { ...main(), senderName: t || '엄마' })))),
       qrBlock('📱 태블릿 연결 QR', 'kid', '아이 태블릿 Chrome에서 이 앱 주소를 열고, 처음 화면에서 이 QR을 찍거나 아래 주소를 붙여 넣어요.'),
