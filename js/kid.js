@@ -176,7 +176,16 @@ export function mountKid(root, db, { preview = false } = {}) {
         el('button', { class: 'btn big', onclick: () => { state.modal = { kind: 'date', date: addDays(today, -1) }; render(); } }, '어제 기록')),
       pending ? null : el('div', { class: 'empty-note' }, '아직 활동이 없어요. 관리자 폰에서 추가해요'));
 
-    return el('div', { class: 'two-col' }, left, el('div', { class: 'col' }, todayPanel, badgePanel(acts)));
+    // 부모 한마디: 오늘 것과 아직 안 본 것
+    const notes = L.kidNotes(db, today);
+    const notePanel = notes.length ? el('section', { class: 'panel note-panel' },
+      el('h2', {}, `💌 ${senderName()}의 한마디`),
+      ...notes.map((n) => el('div', { class: 'note-bubble' },
+        n.date === today ? null : el('div', { class: 'note-from' }, dateLabel(n.date)),
+        el('div', { class: 'note-text' }, n.text),
+        el('button', { class: 'btn', onclick: () => { speak(n.text); if (!n.seenAt && !preview) db.patch('dayNotes', n.id, { seenAt: Date.now() }); } }, '🔊 다시 듣기')))) : null;
+
+    return el('div', { class: 'two-col' }, left, el('div', { class: 'col' }, notePanel, todayPanel, badgePanel(acts)));
   }
 
   // 내 활동: 활동마다 배지 수와 다음 배지까지 남은 횟수를 보여 주고, 누르면 그 활동 화면으로 간다
@@ -610,12 +619,12 @@ export function mountKid(root, db, { preview = false } = {}) {
     const pct = (m) => `${L.timePos(r, m) * 100}%`;
     const bar = el('div', { class: 'tbar' });
     bar.append(el('div', { class: 'tbar-past', style: { width: pct(now) } }));
-    // 30분마다 눈금과 글자 (정시는 크게, 30분 눈금은 아래 줄에 작게)
+    // 30분마다 눈금과 시각
     for (let m = Math.ceil(a / 30) * 30; m <= b; m += 30) {
       const hour = m % 60 === 0;
       bar.append(el('div', { class: `tbar-tick${hour ? ' hour' : ''}`, style: { left: pct(m) } }));
-      bar.append(el('div', { class: hour ? 'tbar-hour' : 'tbar-half', style: { left: pct(m) } },
-        L.routineTickLabel(L.fromMin(m), night)));
+      // 30분마다 시각 글자 (정시는 크게, 30분은 조금 작게)
+      bar.append(el('div', { class: `tbar-hour${hour ? '' : ' half'}`, style: { left: pct(m) } }, L.timeLabel(L.fromMin(m), night && hour)));
     }
     for (const e of L.sortedEvents(r)) {
       const m = L.toMin(e.time);
@@ -912,17 +921,17 @@ export function mountKid(root, db, { preview = false } = {}) {
       };
     }
 
-    const notes = db.list('logs').filter((l) => l.parentNote && !l.parentNoteSeenAt && key(`note_${l.id}`));
+    const notes = db.list('dayNotes').filter((n) => n.text && !n.seenAt && key(`note_${n.id}`)).sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
     if (notes.length) {
-      const l = notes[0];
+      const n = notes[0];
       return async () => {
-        shown.add(`note_${l.id}`);
+        shown.add(`note_${n.id}`);
         await celebrate({
-          title: `${senderName()}의 한마디`, sub: l.parentNote,
-          visual: el('div', { class: 'big-emoji' }, '💌'), say: l.parentNote,
-          actions: [{ label: '🔊 다시 듣기', fn: () => speak(l.parentNote) }],
+          title: `${senderName()}의 한마디`, sub: n.text,
+          visual: el('div', { class: 'big-emoji' }, '💌'), say: n.text,
+          actions: [{ label: '🔊 다시 듣기', fn: () => speak(n.text) }],
         });
-        db.patch('logs', l.id, { parentNoteSeenAt: Date.now() });
+        db.patch('dayNotes', n.id, { seenAt: Date.now() });
       };
     }
     return null;

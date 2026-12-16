@@ -184,29 +184,5 @@ export function recordForm({ db, act, date, today, canEdit, admin = false, previ
     }
   }
 
-  // 5) 부모 메모
-  if (admin) {
-    const ta = el('textarea', {
-      class: 'note-input', rows: 2, placeholder: '아이에게 남길 한마디 (예: 오늘 멋졌어!)', value: log.parentNote || '',
-    });
-    form.append(
-      el('div', { class: 'q-label' }, `${senderName}의 한마디`),
-      ta,
-      el('div', { class: 'row' },
-        el('button', {
-          class: 'btn primary',
-          onclick: () => {
-            const text = ta.value.trim();
-            saveLog(db, act, date, { parentNote: text || null, parentNoteSeenAt: null }, today);
-            toast(text ? '아이 화면에 보여 줄게요' : '메모를 지웠어요');
-          },
-        }, '메모 보내기')));
-  } else if (log.parentNote) {
-    form.append(el('div', { class: 'note-bubble' },
-      el('div', { class: 'note-from' }, `💌 ${senderName}의 한마디`),
-      el('div', { class: 'note-text' }, log.parentNote),
-      el('button', { class: 'btn', onclick: () => speak(log.parentNote) }, '🔊 다시 듣기')));
-  }
-
   return form;
 }

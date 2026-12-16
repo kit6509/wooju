@@ -206,7 +206,17 @@ export function mountAdmin(root, db, { onReset, onSwitchRole } = {}) {
           btn('▶', () => { state.month = addMonths(ym, 1); render(); }, 'icon')),
         el('div', { class: 'cal-grid cal-dow' }, DOW_KO.map((d, i) => el('div', { class: `dow d${i}` }, d))),
         grid),
-      el('div', { class: 'hint' }, '날짜를 누르면 그날 기록을 고칠 수 있어요'));
+      el('div', { class: 'hint' }, '날짜를 누르면 그날 기록을 고치거나 메모를 보낼 수 있어요'),
+      notesList());
+  }
+  // 기록 탭 아래: 보낸 메모 전체 (최근 것부터)
+  function notesList() {
+    const all = L.allNotes(db);
+    const shown = all.slice(0, state.notesMore ? all.length : 10);
+    return el('div', { class: 'note-all' },
+      el('h3', {}, `💌 보낸 메모 ${all.length}개`),
+      all.length ? el('div', { class: 'note-list' }, shown.map((n) => noteItem(n, true))) : el('div', { class: 'empty-note' }, '아직 보낸 메모가 없어요'),
+      all.length > shown.length ? btn(`더 보기 (${all.length - shown.length}개)`, () => { state.notesMore = true; render(); }) : null);
   }
 
   function dateView(v, today) {
@@ -227,9 +237,44 @@ export function mountAdmin(root, db, { onReset, onSwitchRole } = {}) {
         db, act, date: v.date, today, canEdit: true, admin: true, senderName: senderName(),
       })));
     } else parts.push(el('div', { class: 'empty-note' }, '활동이 없어요. 활동 탭에서 추가해요'));
+    parts.push(noteSection(v.date));
     parts.push(homeworkSection(v.date, false));
     parts.push(giveSticker(v.date));
     return el('div', { class: 'stack' }, ...parts);
+  }
+
+  // ---------- 부모 한마디 ----------
+  function noteItem(n, withDate) {
+    return el('div', { class: 'note-row' },
+      el('div', { class: 'note-row-text' },
+        withDate ? el('small', { class: 'note-row-date' }, dateLabel(n.date)) : null,
+        el('span', {}, n.text),
+        el('small', { class: 'note-row-seen' }, n.seenAt ? ' · 읽었어요' : ' · 아직 안 봤어요')),
+      btn('✕', async () => {
+        if (!(await confirmBox('이 메모를 지울까요? 아이 화면에서도 사라져요'))) return;
+        db.del('dayNotes', n.id);
+        toast('메모를 지웠어요');
+      }, 'icon note-del'));
+  }
+  function noteSection(date) {
+    state.noteDraft = state.noteDraft || {};
+    const ta = el('textarea', {
+      class: 'note-input', rows: 2, placeholder: '아이에게 남길 한마디 (예: 오늘 멋졌어!)', value: state.noteDraft[date] || '',
+      oninput: (e) => { state.noteDraft[date] = e.target.value; },
+    });
+    const list = L.notesOn(db, date);
+    return section(`💌 ${senderName()}의 한마디 · ${dateLabel(date)}`,
+      ta,
+      el('div', { class: 'row' },
+        btn('메모 보내기', () => {
+          const text = ta.value.trim();
+          if (!text) { toast('보낼 말을 적어 주세요'); return; }
+          db.set('dayNotes', uid(), { date, text, createdAt: Date.now(), seenAt: null });
+          state.noteDraft[date] = '';
+          ta.value = '';
+          toast('아이 화면에 보여 줄게요');
+        }, 'primary')),
+      list.length ? el('div', { class: 'note-list' }, list.map((n) => noteItem(n, false))) : null);
   }
 
   // ---------- 오늘 ----------
@@ -275,6 +320,7 @@ export function mountAdmin(root, db, { onReset, onSwitchRole } = {}) {
     if (!list.children.length) list.append(el('div', { class: 'empty-note' }, '오늘은 정해진 활동이 없어요'));
     parts.push(section('오늘 · ' + dateLabel(today), list,
       btn('다른 날 기록 고치기', () => setRoot('records'))));
+    parts.push(noteSection(today));
     parts.push(homeworkSection(today, true));
     parts.push(giveSticker(today, true));
     return el('div', { class: 'stack' }, ...parts);
@@ -578,8 +624,8 @@ export function mountAdmin(root, db, { onReset, onSwitchRole } = {}) {
     const r = L.routine(db, kind);
     const save = (patch) => { const { kind: _k, ...rest } = r; db.set('settings', L.routineDocId(kind), { ...rest, ...patch }); };
     const timeIn = (value, onChange) => el('input', {
-      type: 'time', class: 'f-in rt-time', value, step: L.ROUTINE_STEP_MIN * 60,
-      onchange: (e) => { if (e.target.value) onChange(L.snapRoutineTime(e.target.value)); e.target.blur(); },
+      type: 'time', class: 'f-in rt-time', value, step: 300,
+      onchange: (e) => { if (e.target.value) onChange(e.target.value); e.target.blur(); },
     });
     // 그림 고르기: 그림을 누르면 아래에 고를 그림들이 펼쳐진다
     const iconPick = (key, icon, onPick) => {
@@ -630,13 +676,13 @@ export function mountAdmin(root, db, { onReset, onSwitchRole } = {}) {
           if (await confirmBox(`오늘 ${r.name} 기록을 지울까요?`)) db.del('routineDays', L.routineDayId(today, kind));
         }) : null),
       section('⏰ 시간 바',
-        el('div', { class: 'hint' }, '아이 화면 맨 위에 이 시간만큼 가로 바로 보여 주고, 지금 시각을 표시해요. 시작·끝과 일정 시각은 30분 단위로 골라요.'),
+        el('div', { class: 'hint' }, '아이 화면 맨 위에 이 시간만큼 가로 바로 보여 주고, 지금 시각을 표시해요.'),
         field('시작', timeIn(r.start, (t) => save({ start: t }))),
         field('끝', timeIn(r.end, (t) => save({ end: t })))),
       section('📍 시간 바에 표시할 일정',
         el('div', { class: 'hint' }, '예: 8시 20분 유치원 등원. 아이 화면에서 "등원까지 몇 분 남았어요"라고 알려 줘요.'),
         ...eventRows,
-        btn('＋ 일정 추가', () => setEvents([...events, { id: uid(), time: L.routineNewEventTime(r), label: '새 일정', icon: '📍' }]))),
+        btn('＋ 일정 추가', () => setEvents([...events, { id: uid(), time: L.fromMin(Math.min(L.routineRange(r)[1], L.routineRange(r)[0] + 60)), label: '새 일정', icon: '📍' }]))),
       section('🧩 미션',
         el('div', { class: 'hint' }, '아이가 그림 카드를 눌러 했어요로 체크해요. 그림을 누르면 바꿀 수 있어요. ✅는 오늘 한 미션이에요.'),
         ...missionRows,
