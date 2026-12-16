@@ -53,3 +53,17 @@ export function tape(hex, w = 40, h = 18) {
   return svg('svg', { viewBox: '0 0 40 18', width: w, height: h, class: 'tape' },
     svg('rect', { x: 1, y: 1, width: 38, height: 16, rx: 3, fill: hex, stroke: '#9a8f86', 'stroke-width': 1.5 }));
 }
+
+// 칭찬 스티커 모양 그리기: 보통은 이모지 글자, "medal:#색"이면 그 색의 클라이밍 배지 메달.
+// 메달은 글자 크기(em)를 따라가서 이모지 스티커와 같은 크기로 보인다.
+export const MEDAL_PREFIX = 'medal:';
+export function stickerFace(shape) {
+  const s = shape || '⭐';
+  if (!s.startsWith(MEDAL_PREFIX)) return s;
+  const hex = s.slice(MEDAL_PREFIX.length);
+  const m = medal({ fill: hex, icon: '★', size: 100, stroke: hex.toUpperCase() === '#FFFFFF' ? '#d1d5db' : undefined });
+  m.setAttribute('width', '0.9em');
+  m.setAttribute('height', '1.08em');
+  m.setAttribute('class', 'medal stk-medal');
+  return m;
+}

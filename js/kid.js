@@ -3,7 +3,7 @@ import {
   el, clear, uid, todayStr, addDays, monthOf, addMonths, monthLabel, shortMonth,
   DOW_KO, dateLabel, dayNum, monthCells, lastMonths,
 } from './util.js';
-import { face, medal, tape } from './faces.js';
+import { face, medal, tape, stickerFace } from './faces.js';
 import * as L from './logic.js';
 import { recordForm, photoImg } from './recordform.js';
 import { celebrate, praiseDone, confirmBox, modalNode, toast, speak, setBackHandler, setBackLevel, typingIn } from './ui.js';
@@ -19,13 +19,20 @@ async function cachedQr(text, px) {
 export function mountKid(root, db, { preview = false } = {}) {
   const state = { tab: 'all', month: monthOf(todayStr()), modal: null, photo: null };
   // 뒤로 가기: 사진 → 기록 창 → 날짜 창 순서로 한 단계씩 닫는다 (미리보기는 관리자 화면이 쓰므로 건드리지 않는다)
-  const levelOf = () => (state.modal ? (state.modal.kind === 'record' && state.modal.from === 'date' ? 2 : 1) : 0) + (state.photo ? 1 : 0);
+  const FIXED_TABS = ['all', 'stickers', 'morning', 'night'];
+  const isAct = () => !FIXED_TABS.includes(state.tab);
+  const levelOf = () => (isAct() ? 1 : 0) + (state.modal ? (state.modal.kind === 'record' && state.modal.from === 'date' ? 2 : 1) : 0) + (state.photo ? 1 : 0);
   const backOne = () => {
     if (state.photo) state.photo = null;
     else if (state.modal && state.modal.kind === 'record' && state.modal.from === 'date') state.modal = { kind: 'date', date: state.modal.date };
-    else state.modal = null;
+    else if (state.modal) state.modal = null;
+    else if (isAct()) { backToAll(); return; }
     render();
   };
+  // 활동 상세 화면으로 가고 오기. 전체 화면으로 돌아오면 보던 위치로 스크롤을 되돌린다.
+  let allScroll = 0;
+  const openAct = (id) => { const m = root.querySelector('.kid-main'); if (state.tab === 'all' && m) allScroll = m.scrollTop; state.tab = id; render(); const n = root.querySelector('.kid-main'); if (n) n.scrollTop = 0; };
+  const backToAll = () => { state.tab = 'all'; render(); const n = root.querySelector('.kid-main'); if (n) n.scrollTop = allScroll; };
   if (!preview) setBackHandler(backOne);
   // 알림을 눌러 들어오면 칭찬스티커 탭을 연다
   const onOpen = () => { state.tab = 'stickers'; state.modal = null; render(); };
@@ -109,7 +116,7 @@ export function mountKid(root, db, { preview = false } = {}) {
       }
       box.append(chips);
       const st = stickersByDate[date] || [];
-      if (st.length) box.append(el('div', { class: 'cell-stickers' }, st.map((s) => el('span', { class: 'stk' }, s.shape || '⭐'))));
+      if (st.length) box.append(el('div', { class: 'cell-stickers' }, st.map((s) => el('span', { class: 'stk' }, stickerFace(s.shape)))));
       if (!any && !st.length) {
         const anyRest = acts.some((a) => L.isRest(db, date, a.id));
         const skipped = logs.some((l) => l.done === false);
@@ -150,7 +157,7 @@ export function mountKid(root, db, { preview = false } = {}) {
       const done = L.homeworkDone(hw);
       hwCards.append(el('button', {
         class: `task ${done ? 'done' : 'none'}`, style: { '--ac': a.color || '#8a6ce0' },
-        onclick: () => { state.tab = a.id; render(); },
+        onclick: () => openAct(a.id),
       },
       el('span', { class: 'task-ico' }, '📚'),
       el('span', { class: 'task-name' }, `${a.icon} ${a.name} 숙제${L.homeworkDate(hw) === today ? '' : ` (${dateLabel(L.homeworkDate(hw))})`}`),
@@ -172,26 +179,34 @@ export function mountKid(root, db, { preview = false } = {}) {
     return el('div', { class: 'two-col' }, left, el('div', { class: 'col' }, todayPanel, badgePanel(acts)));
   }
 
-  // 배지 종류(활동)마다 어떤 배지인지, 몇 개 받았는지, 다음 배지까지 얼마나 남았는지 보여 준다
+  // 내 활동: 활동마다 배지 수와 다음 배지까지 남은 횟수를 보여 주고, 누르면 그 활동 화면으로 간다
   function badgePanel(acts) {
     let total = 0;
+    const today = todayStr();
     const rows = acts.map((a) => {
       const every = Math.max(1, +a.badgeEvery || L.DEFAULT_ATTEND_EVERY);
       const n = L.badgeCount(db, 'attend', a.id);
       const into = L.doneLogs(L.logsOf(db, a.id)).length % every;
       total += n;
-      return el('div', { class: 'badge-row' },
+      const hw = L.homeworkVisible(db, today, a.id).some((h) => !L.homeworkDone(h));
+      // 클라이밍은 문제풀이 배지를 색별로 (받은 색만)
+      const colors = a.kind === 'climbing'
+        ? L.visibleColors(a).map((c) => ({ c, k: L.badgeCount(db, 'climbColor', a.id, c.id) })).filter((x) => x.k > 0)
+        : [];
+      return el('button', { class: 'badge-row act-row', style: { '--ac': a.color || '#8a6ce0' }, onclick: () => openAct(a.id), 'aria-label': `${a.name} 자세히 보기` },
         medal({ fill: '#ffd34d', icon: a.icon, size: 52, dim: n === 0 }),
         el('div', { class: 'badge-info' },
-          el('b', {}, `${a.name} 배지`),
-          el('small', {}, `${a.name} ${every}번 할 때마다 1개 받아요`),
+          el('b', {}, a.name, hw ? el('span', { class: 'act-hw' }, '📚 숙제') : null),
+          el('small', { class: 'act-badges' }, `🏅 ${n}개`,
+            ...colors.map(({ c, k }) => el('span', { class: 'tab-color' },
+              el('i', { class: 'tab-dot', style: { background: c.hex, borderColor: c.hex === '#FFFFFF' ? '#d1d5db' : c.hex }, title: `${c.name} 배지` }), k))),
           el('div', { class: 'progress sm' }, el('div', { class: 'progress-fill', style: { width: `${(into / every) * 100}%`, background: a.color || '#8a6ce0' } })),
           el('small', {}, `다음 배지까지 ${every - into}번 (${into}/${every})`)),
-        el('div', { class: 'badge-num' }, el('b', {}, n), '개'));
+        el('span', { class: 'act-go' }, '›'));
     });
     return el('section', { class: 'panel' },
-      el('h2', {}, '🏅 내 배지'),
-      el('div', { class: 'level-sub' }, `지금까지 받은 배지 ${total}개`),
+      el('h2', {}, '🧩 내 활동'),
+      el('div', { class: 'level-sub' }, `눌러서 자세히 봐요 · 받은 배지 ${total}개`),
       rows.length ? el('div', { class: 'badge-rows' }, rows) : el('div', { class: 'empty-note' }, '아직 활동이 없어요'));
   }
 
@@ -200,12 +215,11 @@ export function mountKid(root, db, { preview = false } = {}) {
     const bd = L.stickerBoard(db);
     const grid = el('div', { class: 'board' });
     const pendingN = db.list('stickerRequests').filter((r) => r.status === 'pending').length; // 기다리는 부탁 수 (여러 개 가능)
-    const ask = async () => {
+    // 빈 칸을 누르면 받고 싶은 스티커 모양을 고르는 창이 열린다
+    const ask = () => {
       if (preview) { toast('미리보기에서는 부탁할 수 없어요'); return; }
-      if (!(await confirmBox(pendingN ? `스티커를 또 부탁할까요? (${pendingN}개 기다리는 중)` : '스티커를 달라고 부탁할까요?', { yes: '부탁해요', no: '아니요' }))) return;
-      db.set('stickerRequests', uid(), { status: 'pending', createdAt: Date.now(), seenAt: null });
-      speak(`${stickerParent()}에게 부탁했어요`);
-      toast(`${stickerParent()}에게 부탁했어요`);
+      state.modal = { kind: 'ask' }; render();
+      speak('어떤 스티커를 받고 싶어요?');
     };
     for (let i = 0; i < bd.size; i++) {
       const s = bd.filled[i];
@@ -218,7 +232,7 @@ export function mountKid(root, db, { preview = false } = {}) {
             if (hold) { speak(`${stickerParent()} 확인을 기다려요`); toast(`${stickerParent()} 확인을 기다리는 스티커예요`); return; }
             state.modal = { kind: 'use', stickerId: s.id }; render();
           },
-        }, el('span', { class: 'board-shape' }, s.shape || '⭐'),
+        }, el('span', { class: 'board-shape' }, stickerFace(s.shape)),
         el('span', { class: 'board-date' }, hold ? '⏳ 기다려요' : `${Number(s.date.slice(5, 7))}/${dayNum(s.date)}`))
         : el('button', { class: `board-cell empty${i >= bd.filled.length && i < bd.filled.length + pendingN ? ' wait' : ''}`, onclick: ask },
           el('span', { class: 'board-no' }, i >= bd.filled.length && i < bd.filled.length + pendingN ? '⏳' : i + 1)));
@@ -429,6 +443,7 @@ export function mountKid(root, db, { preview = false } = {}) {
         el('span', { class: 'chip todo' }, act.icon), '해야 해요',
         el('span', { class: 'chip did', style: { background: act.color || '#8a6ce0' } }, act.icon), '했어요'));
     const head = el('section', { class: 'panel act-head', style: { '--ac': act.color || '#8a6ce0' } },
+      el('button', { class: 'back-all', onclick: backToAll, 'aria-label': '전체로 돌아가기' }, '‹ 전체'),
       el('span', { class: 'task-ico' }, act.icon), el('b', {}, act.name),
       el('span', { class: 'act-days' }, (act.days || []).length ? `${(act.days || []).map((d) => DOW_KO[d]).join('·')}요일` : ''));
 
@@ -480,7 +495,7 @@ export function mountKid(root, db, { preview = false } = {}) {
   function dateModal(date, today) {
     const body = el('div', { class: 'date-modal' });
     const stk = db.list('stickers').filter((s) => s.date === date);
-    if (stk.length) body.append(el('div', { class: 'cell-stickers big' }, stk.map((s) => el('span', { class: 'stk' }, s.shape || '⭐'))));
+    if (stk.length) body.append(el('div', { class: 'cell-stickers big' }, stk.map((s) => el('span', { class: 'stk' }, stickerFace(s.shape)))));
     if (!canEdit(date, today) && !preview) body.append(el('div', { class: 'ro-banner' }, '지난 기록은 볼 수만 있어요'));
     const acts = L.activities(db);
     const sorted = [...acts.filter((a) => L.isScheduled(a, date)), ...acts.filter((a) => !L.isScheduled(a, date))];
@@ -540,11 +555,26 @@ export function mountKid(root, db, { preview = false } = {}) {
     return body;
   }
 
+  // 스티커 부탁: 받고 싶은 모양을 골라서 부탁한다
+  function askModal() {
+    const pendingN = db.list('stickerRequests').filter((r) => r.status === 'pending').length;
+    const pick = (shape) => {
+      db.set('stickerRequests', uid(), { status: 'pending', shape, createdAt: Date.now(), seenAt: null });
+      state.modal = null; render();
+      speak(`${stickerParent()}에게 부탁했어요`);
+      toast(`${stickerParent()}에게 부탁했어요`);
+    };
+    return el('div', { class: 'ask-modal' },
+      el('div', { class: 'hint' }, pendingN ? `받고 싶은 스티커를 눌러요 (${pendingN}개 기다리는 중)` : '받고 싶은 스티커를 눌러요'),
+      el('div', { class: 'ask-shapes' }, L.stickerShapes(db).map((s) =>
+        el('button', { class: 'board-cell on ask-shape', onclick: () => pick(s) }, el('span', { class: 'board-shape' }, stickerFace(s))))));
+  }
+
   // 스티커판의 별을 눌렀을 때: 그 스티커를 어디에 쓸지 고른다
   function useModal(m) {
     const s = db.get('stickers', m.stickerId);
     return el('div', { class: 'use-modal' },
-      s ? el('div', { class: 'use-head' }, el('span', { class: 'board-shape' }, s.shape || '⭐'),
+      s ? el('div', { class: 'use-head' }, el('span', { class: 'board-shape' }, stickerFace(s.shape)),
         el('span', {}, `${dateLabel(s.date)}에 받았어요${s.note ? ` · ${s.note}` : ''}`)) : null,
       el('div', { class: 'hint' }, `받고 싶은 보상을 고르면 ${stickerParent()}에게 부탁해요. 여러 번 부탁할 수 있어요`),
       rewardList());
@@ -570,22 +600,114 @@ export function mountKid(root, db, { preview = false } = {}) {
     return ov;
   }
 
+  // ---------- 아침미션 · 잠자기 탭 ----------
+  // 위: 시간 바 (시작~끝 시각, 지금 위치, 등원·잠자기 같은 일정). 아래: 그림 미션 카드 (누르면 했어요/취소)
+  const nowMin = () => { const d = new Date(); return d.getHours() * 60 + d.getMinutes(); };
+  function timeBar(r) {
+    const night = r.kind === 'night';
+    const [a, b] = L.routineRange(r);
+    const now = nowMin();
+    const pct = (m) => `${L.timePos(r, m) * 100}%`;
+    const bar = el('div', { class: 'tbar' });
+    bar.append(el('div', { class: 'tbar-past', style: { width: pct(now) } }));
+    // 30분마다 눈금, 정시에는 글자
+    for (let m = Math.ceil(a / 30) * 30; m <= b; m += 30) {
+      const hour = m % 60 === 0;
+      bar.append(el('div', { class: `tbar-tick${hour ? ' hour' : ''}`, style: { left: pct(m) } }));
+      if (hour) bar.append(el('div', { class: 'tbar-hour', style: { left: pct(m) } }, L.timeLabel(L.fromMin(m), night)));
+    }
+    for (const e of L.sortedEvents(r)) {
+      const m = L.toMin(e.time);
+      if (m < a || m > b) continue;
+      bar.append(el('div', { class: `tbar-event${m < now ? ' past' : ''}`, style: { left: pct(m) } },
+        el('div', { class: 'tbar-flag' }, el('span', { class: 'tbar-flag-ico' }, e.icon || '📍'),
+          el('span', {}, e.label), el('small', {}, L.timeLabel(e.time, night)))));
+    }
+    const inside = now >= a && now <= b;
+    bar.append(el('div', { class: `tbar-now${inside ? '' : ' out'}`, style: { left: pct(now) } },
+      el('div', { class: 'tbar-now-tag' }, '지금'), el('div', { class: 'tbar-now-line' })));
+    // 남은 시간 한 줄
+    const next = L.nextEvent(r, now);
+    let say;
+    if (now < a) say = `아직 ${r.name} 시간 전이에요 (${L.timeLabel(r.start, night)}부터)`;
+    else if (next) {
+      const left = L.toMin(next.time) - now;
+      const h = Math.floor(left / 60); const m = left % 60;
+      say = left === 0 ? `${next.icon || ''} 지금 ${next.label} 시간이에요!` : `${next.icon || ''} ${next.label}까지 ${h ? `${h}시간 ` : ''}${m ? `${m}분` : ''} 남았어요`;
+    } else {
+      const last = L.sortedEvents(r).slice(-1)[0];
+      say = last ? `${last.label} 시간이 지났어요` : `${r.name} 시간이에요`;
+    }
+    const clock = `${night && Math.floor(now / 60) >= 12 ? '저녁 ' : ''}${L.timeLabel(L.fromMin(now))}`;
+    return el('section', { class: 'panel time-panel' },
+      el('div', { class: 'time-head' }, el('h2', {}, `${r.icon} ${r.name}`), el('div', { class: 'time-now' }, `지금 ${clock}`)),
+      el('div', { class: 'time-say' }, say),
+      el('div', { class: 'tbar-wrap' }, bar));
+  }
+  function routineTab(kind, today) {
+    const r = L.routine(db, kind);
+    const done = L.routineDone(db, today, kind);
+    const prog = L.routineProgress(db, today, kind);
+    const toggle = async (m) => {
+      if (preview) { toast('미리보기에서는 바뀌지 않아요'); return; }
+      const id = L.routineDayId(today, kind);
+      const cur = db.get('routineDays', id) || { date: today, kind, done: {} };
+      const next = { ...(cur.done || {}) };
+      if (next[m.id]) {
+        if (!(await confirmBox(`${m.label} 취소할까?`))) return;
+        delete next[m.id];
+        db.set('routineDays', id, { ...cur, date: today, kind, done: next });
+        return;
+      }
+      next[m.id] = Date.now();
+      db.set('routineDays', id, { ...cur, date: today, kind, done: next });
+      const p = L.routineProgress(db, today, kind);
+      if (p.all) {
+        const ev = L.nextEvent(r, nowMin());
+        celebrate({
+          title: '미션 완료!', sub: ev ? `${ev.label} 전에 다 했어요` : `${r.name}을 다 했어요`,
+          visual: el('div', { class: 'big-emoji' }, kind === 'night' ? '🌟' : '🏆'),
+          say: ev ? `${r.name} 완료! ${ev.label} 전에 다 했어요. 최고예요!` : `${r.name} 완료! 최고예요!`,
+        });
+      } else {
+        speak(`${m.label} 했어요!`);
+      }
+    };
+    const grid = el('div', { class: 'mission-grid' });
+    for (const m of r.missions || []) {
+      const on = !!done[m.id];
+      grid.append(el('button', { class: `mission${on ? ' on' : ''}`, onclick: () => toggle(m), 'aria-pressed': on ? 'true' : 'false' },
+        el('span', { class: 'mission-ico' }, m.icon || '⭐'),
+        el('span', { class: 'mission-name' }, m.label),
+        el('span', { class: 'mission-check' }, on ? '✅ 했어요' : '눌러요')));
+    }
+    if (!(r.missions || []).length) grid.append(el('div', { class: 'empty-note' }, '아직 미션이 없어요. 관리자 폰에서 추가해요'));
+    return el('div', { class: 'routine' },
+      timeBar(r),
+      el('section', { class: 'panel' },
+        el('div', { class: 'time-head' }, el('h2', {}, '오늘의 미션'),
+          el('div', { class: `mission-count${prog.all ? ' all' : ''}` }, prog.all ? '🎉 다 했어요!' : `${prog.done} / ${prog.total} 했어요`)),
+        el('div', { class: 'progress' }, el('div', { class: 'progress-fill', style: { width: `${prog.total ? (prog.done / prog.total) * 100 : 0}%`, background: '#3fbf7f' } })),
+        grid));
+  }
+
   // ---------- 전체 그리기 ----------
   function topBar(acts) {
     const tabs = el('nav', { class: 'tabs' });
-    const mk = (id, icon, name, count, text) => el('button', {
-      class: `tab${state.tab === id ? ' on' : ''}`,
-      onclick: () => { state.tab = id; render(); },
+    const mk = (id, icon, name, count, text, on) => el('button', {
+      class: `tab${on ? ' on' : ''}`,
+      onclick: () => (id === 'all' ? backToAll() : (state.tab = id, render())),
     }, el('span', { class: 'tab-ico' }, icon), el('span', { class: 'tab-name' }, name),
-    count != null ? el('span', { class: 'tab-count' }, text || `🏅 ${count}`) : null);
-    tabs.append(mk('all', '🏠', '전체', null));
-    for (const a of acts) {
-      const n = L.badgeCount(db, 'attend', a.id);
-      const hw = L.homeworkVisible(db, todayStr(), a.id).find((h) => !L.homeworkDone(h));
-      tabs.append(mk(a.id, a.icon, a.name, n, hw && !L.homeworkDone(hw) ? `🏅 ${n} 📚` : null));
+    count != null ? el('span', { class: 'tab-count' }, text) : null);
+    const hwN = L.homeworkVisible(db, todayStr()).filter((h) => !L.homeworkDone(h) && acts.some((a) => a.id === h.activityId)).length;
+    tabs.append(mk('all', '🏠', '전체', hwN ? 1 : null, hwN ? `📚 ${hwN}` : '', isAct() || state.tab === 'all'));
+    // 아침미션 · 잠자기: 오늘 한 미션 수
+    for (const kind of L.ROUTINE_KINDS) {
+      const r = L.routine(db, kind);
+      const p = L.routineProgress(db, todayStr(), kind);
+      tabs.append(mk(kind, r.icon, r.name, 0, p.all ? '🎉 다 했어요' : `✅ ${p.done}/${p.total}`, state.tab === kind));
     }
-    // 칭찬스티커 탭은 활동 탭들 맨 뒤에 둔다
-    tabs.append(mk('stickers', '⭐', '칭찬스티커', 0, `⭐ ${L.stickerBoard(db).total}`));
+    tabs.append(mk('stickers', '⭐', '칭찬스티커', 0, `⭐ ${L.stickerBoard(db).total}`, state.tab === 'stickers'));
 
     const right = el('div', { class: 'top-right' });
     if (!preview) {
@@ -606,7 +728,7 @@ export function mountKid(root, db, { preview = false } = {}) {
     if (!preview) setBackLevel(levelOf());
     const today = todayStr();
     const acts = L.activities(db);
-    if (state.tab !== 'all' && state.tab !== 'stickers' && !acts.some((x) => x.id === state.tab)) state.tab = 'all';
+    if (isAct() && !acts.some((x) => x.id === state.tab)) state.tab = 'all';
 
     const logsByDate = {};
     for (const l of db.list('logs')) (logsByDate[l.date] = logsByDate[l.date] || []).push(l);
@@ -622,6 +744,7 @@ export function mountKid(root, db, { preview = false } = {}) {
     const main = el('main', { class: 'kid-main' },
       state.tab === 'all' ? allTab(today, acts, logsByDate, stickersByDate)
         : state.tab === 'stickers' ? stickerTab(today)
+          : state.tab === 'morning' || state.tab === 'night' ? routineTab(state.tab, today)
           : actTab(db.get('activities', state.tab), today, logsByDate));
     const wrap = el('div', { class: `kid${preview ? ' preview' : ''}` }, topBar(acts), main);
     root.append(wrap);
@@ -639,6 +762,7 @@ export function mountKid(root, db, { preview = false } = {}) {
         node = modalNode(`${act ? act.icon + ' ' + act.name : ''} · ${dateLabel(m.date)}`, recordModal(m, today), close, { wide: true });
       } else if (m.kind === 'qr') node = modalNode('관리자 연결', qrModal(), close);
       else if (m.kind === 'use') node = modalNode('⭐ 스티커 쓰기', useModal(m), close, { wide: true });
+      else if (m.kind === 'ask') node = modalNode('⭐ 스티커 부탁하기', askModal(), close, { wide: true });
       if (node) {
         root.append(node);
         const mb = node.querySelector('.modal-body');
@@ -781,7 +905,7 @@ export function mountKid(root, db, { preview = false } = {}) {
         shown.add(`sticker_${s.id}`);
         await celebrate({
           title: '칭찬 스티커!', sub: s.note || '참 잘했어요! 멋져요',
-          visual: el('div', { class: 'big-emoji' }, s.shape || '⭐'), say: `칭찬 스티커를 받았어요! ${s.note || '최고예요'}`,
+          visual: el('div', { class: 'big-emoji' }, stickerFace(s.shape)), say: `칭찬 스티커를 받았어요! ${s.note || '최고예요'}`,
         });
         db.patch('stickers', s.id, { seenAt: Date.now() });
       };
@@ -829,9 +953,16 @@ export function mountKid(root, db, { preview = false } = {}) {
     render();
   });
   render();
+  let lastMin = -1;
+  const clockTick = setInterval(() => {
+    const m = nowMin();
+    if (m === lastMin) return;
+    lastMin = m;
+    if ((state.tab === 'morning' || state.tab === 'night') && !state.modal && !document.querySelector('.celebrate')) render();
+  }, 10000);
 
   return {
-    destroy() { destroyed = true; unsub(); clearTimeout(timer); window.removeEventListener('wooju-open', onOpen); clear(root); },
+    destroy() { destroyed = true; unsub(); clearTimeout(timer); clearInterval(clockTick); window.removeEventListener('wooju-open', onOpen); clear(root); },
     refresh: render,
     // 관리자 미리보기에서 축하 화면을 시험해 볼 때 쓴다
     previewCelebrations: null,

@@ -30,8 +30,31 @@ export const DEFAULT_COLORS = [
   { id: 'orange', name: '주황', hex: '#FF8A00', order: 2 },
   { id: 'yellow', name: '노랑', hex: '#FFD400', order: 3 },
   { id: 'green', name: '초록', hex: '#2DB84D', order: 4 },
+  // 나중을 위해 미리 만들어 둔 색: 처음에는 숨겨 두고, 관리자 활동 화면에서 "보이기"를 누르면 아이 화면에 나온다
+  { id: 'blue', name: '파랑', hex: '#2F7DF6', order: 5, hidden: true },
+  { id: 'red', name: '빨강', hex: '#E5383B', order: 6, hidden: true },
+  { id: 'purple', name: '보라', hex: '#8B4FD8', order: 7, hidden: true },
 ];
+// 이미 만든 클라이밍 활동에 없는 기본 색을 맨 뒤에 (숨긴 채로) 더한다. 바뀌었으면 새 colors, 아니면 null
+export function withAllColors(act) {
+  const have = act.colors || [];
+  const ids = new Set(have.map((c) => c.id));
+  const names = new Set(have.map((c) => c.name));
+  const add = DEFAULT_COLORS.filter((c) => !ids.has(c.id) && !names.has(c.name));
+  if (!add.length) return null;
+  const top = have.reduce((m, c) => Math.max(m, c.order || 0), 0);
+  return [...have, ...add.map((c, i) => ({ ...c, order: top + i + 1, hidden: true }))];
+}
 export const STICKER_SHAPES = ['⭐', '❤️', '👑', '🌈', '🦄', '🍀', '🎀', '🌸'];
+// 고를 수 있는 스티커 모양: 기본 모양 + 활동 아이콘 + 클라이밍 배지 색 메달("medal:#색", 숨긴 색 포함)
+export function stickerShapes(db) {
+  const acts = activities(db);
+  return [...new Set([
+    ...STICKER_SHAPES,
+    ...acts.map((a) => a.icon).filter(Boolean),
+    ...acts.filter((a) => a.kind === 'climbing').flatMap((a) => [...(a.colors || [])].sort(byOrder).map((c) => 'medal:' + c.hex)),
+  ])];
+}
 
 export const logId = (date, actId) => `${date}_${actId}`;
 const byOrder = (a, b) => (a.order ?? 0) - (b.order ?? 0);
@@ -282,3 +305,75 @@ export function maxMonth(byMonth) {
   return best;
 }
 export function prevMonthsKey(ym, n) { return addMonths(ym, -n); }
+
+// ---- 아침미션 · 잠자기 (하루 일과) ----
+// 설정은 settings/routine_morning, settings/routine_night 에 둔다. 저장된 것이 없으면 기본값을 쓴다.
+// 그날 한 미션은 routineDays/{날짜}_{종류} = { date, kind, done: { 미션id: 시각 } }
+export const ROUTINE_KINDS = ['morning', 'night'];
+export const ROUTINE_ICONS = ['🥤', '🥄', '🪥', '🍚', '🎒', '👕', '🧼', '🚽', '💧', '🥛', '🍎', '🧦', '👟', '🧢', '🧥', '🪮', '💊', '🛏️', '🧸', '📖', '📚', '✏️', '🛁', '👚', '🙏', '🌙', '😴', '⏰', '🏫', '🚌', '🍽️', '🧹', '🌞', '🎵'];
+export const ROUTINE_DEFAULTS = {
+  morning: {
+    name: '아침미션', icon: '☀️', start: '07:00', end: '10:00',
+    events: [{ id: 'kinder', time: '08:20', label: '유치원 등원', icon: '🏫' }],
+    missions: [
+      { id: 'bottle', label: '물통 챙기기', icon: '🥤' },
+      { id: 'spoon', label: '수저 챙기기', icon: '🥄' },
+      { id: 'wash', label: '씻고 양치하기', icon: '🪥' },
+      { id: 'breakfast', label: '아침밥 먹기', icon: '🍚' },
+      { id: 'bag', label: '준비물 챙기기', icon: '🎒' },
+      { id: 'clothes', label: '옷 입기', icon: '👕' },
+    ],
+  },
+  night: {
+    name: '잠자기', icon: '🌙', start: '19:00', end: '22:00',
+    events: [{ id: 'sleep', time: '21:00', label: '잠자기', icon: '😴' }],
+    missions: [
+      { id: 'dinner', label: '저녁밥 먹기', icon: '🍚' },
+      { id: 'teeth', label: '치카하기', icon: '🪥' },
+      { id: 'bath', label: '목욕하기', icon: '🛁' },
+    ],
+  },
+};
+export const routineDocId = (kind) => `routine_${kind}`;
+export function routine(db, kind) {
+  const d = ROUTINE_DEFAULTS[kind];
+  const saved = db.get('settings', routineDocId(kind)) || {};
+  return { ...JSON.parse(JSON.stringify(d)), ...saved, kind };
+}
+// "07:30" ↔ 분(450)
+export const toMin = (t) => { const [h, m] = String(t || '0:0').split(':').map((x) => parseInt(x, 10) || 0); return h * 60 + m; };
+export const fromMin = (n) => `${String(Math.floor(n / 60)).padStart(2, '0')}:${String(n % 60).padStart(2, '0')}`;
+// 아이가 읽기 쉬운 시각: "8시 20분", "9시", 낮 12시 넘으면 "저녁 9시"
+export function timeLabel(t, night = false) {
+  const n = toMin(t);
+  const h = Math.floor(n / 60); const m = n % 60;
+  const hh = h > 12 ? h - 12 : h;
+  return `${night && h >= 12 ? '저녁 ' : ''}${hh}시${m ? ` ${m}분` : ''}`;
+}
+// 시간 바의 시작·끝(분). 끝이 시작보다 같거나 이르면 한 시간 뒤로 본다.
+export function routineRange(r) {
+  const a = toMin(r.start); let b = toMin(r.end);
+  if (b <= a) b = a + 60;
+  return [a, b];
+}
+// 시간 바 위 위치(0~1). 범위 밖이면 양 끝에 붙인다.
+export function timePos(r, min) {
+  const [a, b] = routineRange(r);
+  return Math.min(1, Math.max(0, (min - a) / (b - a)));
+}
+export const sortedEvents = (r) => [...(r.events || [])].sort((x, y) => toMin(x.time) - toMin(y.time));
+// 지금 다음에 오는 일정 (없으면 null)
+export function nextEvent(r, min) {
+  return sortedEvents(r).find((e) => toMin(e.time) >= min) || null;
+}
+export const routineDayId = (date, kind) => `${date}_${kind}`;
+export function routineDone(db, date, kind) {
+  return (db.get('routineDays', routineDayId(date, kind)) || {}).done || {};
+}
+// 지금 있는 미션 가운데 한 것만 센다 (지운 미션은 세지 않는다)
+export function routineProgress(db, date, kind) {
+  const r = routine(db, kind);
+  const done = routineDone(db, date, kind);
+  const n = (r.missions || []).filter((m) => done[m.id]).length;
+  return { done: n, total: (r.missions || []).length, all: (r.missions || []).length > 0 && n === (r.missions || []).length };
+}

@@ -2,7 +2,7 @@
 import {
   el, clear, uid, todayStr, addDays, monthOf, addMonths, monthLabel, DOW_KO, dateLabel, dayNum, monthCells,
 } from './util.js';
-import { face, medal, tape } from './faces.js';
+import { face, medal, tape, stickerFace } from './faces.js';
 import * as L from './logic.js';
 import { recordForm } from './recordform.js';
 import { celebrate, praiseDone, confirmBox, toast, speak, setBackHandler, setBackLevel, typingIn } from './ui.js';
@@ -13,7 +13,7 @@ const EMOJIS = ['🤸', '🎨', '🧗', '🏊', '🎹', '⚽', '🥋', '🩰', '
 const SECTION_TITLE = {
   today: '오늘', records: '기록', date: '기록 고치기', acts: '활동', actEdit: '활동 고치기',
   rest: '쉬는 날', badges: '배지', stickers: '칭찬 스티커', rewards: '보상',
-  preview: '아이 화면 미리보기', settings: '설정',
+  preview: '아이 화면 미리보기', settings: '설정', routines: '아침미션 · 잠자기',
 };
 
 export function mountAdmin(root, db, { onReset, onSwitchRole } = {}) {
@@ -60,6 +60,10 @@ export function mountAdmin(root, db, { onReset, onSwitchRole } = {}) {
     return d;
   };
 
+  // 스티커 모양: 기본 모양 + 지금 있는 활동 아이콘(리듬체조, 클라이밍 등과 같은 모양)
+  // 클라이밍 배지 색과 같은 메달 모양도 고를 수 있다 ("medal:#색")
+  const stickerShapes = () => L.stickerShapes(db);
+
   // ---------- 스티커 주기 (pick이면 날짜를 골라 어떤 날이든 붙일 수 있다) ----------
   function giveSticker(date, folded = false, pick = folded) {
     const day = pick ? (state.giveDate || date) : date;
@@ -69,8 +73,8 @@ export function mountAdmin(root, db, { onReset, onSwitchRole } = {}) {
         type: 'date', class: 'f-in', value: day,
         onchange: (e) => { state.giveDate = e.target.value || date; e.target.blur(); render(); },
       })) : null,
-      el('div', { class: 'opts' }, L.STICKER_SHAPES.map((s) =>
-        el('button', { class: 'opt' + (state.stickerShape === s ? ' on' : ''), onclick: () => { state.stickerShape = s; render(); } }, s))),
+      el('div', { class: 'opts' }, stickerShapes().map((s) =>
+        el('button', { class: 'opt' + (state.stickerShape === s ? ' on' : ''), onclick: () => { state.stickerShape = s; render(); } }, stickerFace(s)))),
       note,
       btn(dateLabel(day) + '에 붙이기', () => {
         db.set('stickers', uid(), { shape: state.stickerShape, date: day, note: note.value.trim() || null, createdAt: Date.now(), seenAt: null });
@@ -148,20 +152,22 @@ export function mountAdmin(root, db, { onReset, onSwitchRole } = {}) {
       const sid = uid();
       const note = praise.value.trim() || '참 잘했어요! 멋져요';
       state.approveNote = '';
-      db.set('stickers', sid, { shape: state.stickerShape, date: today, note, createdAt: Date.now(), seenAt: null, requestId: r.id });
+      db.set('stickers', sid, { shape: r.shape || state.stickerShape, date: today, note, createdAt: Date.now(), seenAt: null, requestId: r.id });
       db.patch('stickerRequests', r.id, { status: 'approved', decidedAt: Date.now(), stickerId: sid, seenAt: Date.now() });
       toast('스티커를 줬어요. 아이 화면에서 축하해요');
     };
+    // 아이가 모양을 골라 부탁했으면 그 모양으로 준다. 고르지 않은 부탁만 아래에서 고른 모양으로 준다.
     return section('⭐ 스티커를 부탁했어요',
-      foldBox('모양·칭찬 바꾸기 (' + state.stickerShape + ')', 'reqOpen',
-        el('div', { class: 'opts' }, L.STICKER_SHAPES.map((s) =>
-          el('button', { class: 'opt' + (state.stickerShape === s ? ' on' : ''), onclick: () => { state.stickerShape = s; render(); } }, s))),
+      foldBox(el('span', {}, '모양·칭찬 바꾸기 (', stickerFace(state.stickerShape), ')'), 'reqOpen',
+        el('div', { class: 'hint' }, '아이가 모양을 고른 부탁은 그 모양으로 줘요. 여기서 고른 모양은 모양을 안 고른 부탁에 써요.'),
+        el('div', { class: 'opts' }, stickerShapes().map((s) =>
+          el('button', { class: 'opt' + (state.stickerShape === s ? ' on' : ''), onclick: () => { state.stickerShape = s; render(); } }, stickerFace(s)))),
         praise),
       ...reqs.map((r) => el('div', { class: 'claim' },
-        el('span', { class: 'reward-pic' }, '🙋'),
-        el('span', { class: 'reward-name' }, '스티커 부탁',
+        el('span', { class: 'reward-pic' }, r.shape ? stickerFace(r.shape) : '🙋'),
+        el('span', { class: 'reward-name' }, r.shape ? '이 모양 스티커 부탁' : '스티커 부탁',
           el('small', {}, ` ${dateLabel(new Date(r.createdAt + 9 * 3600000).toISOString().slice(0, 10))}`)),
-        btn(`${state.stickerShape} 승인`, () => approve(r), 'primary'),
+        btn(el('span', {}, stickerFace(r.shape || state.stickerShape), ' 승인'), () => approve(r), 'primary'),
         btn('거절', () => db.patch('stickerRequests', r.id, { status: 'rejected', decidedAt: Date.now(), seenAt: null })))));
   }
 
@@ -185,7 +191,7 @@ export function mountAdmin(root, db, { onReset, onSwitchRole } = {}) {
         else if (l.done === false) chips.append(el('span', { class: 'chip sm faint' }, '✕'));
       }
       const body = el('div', { class: 'cell-body' }, chips);
-      if (stk[date]) body.append(el('div', { class: 'cell-stickers' }, stk[date].map((s) => el('span', { class: 'stk' }, s.shape || '⭐'))));
+      if (stk[date]) body.append(el('div', { class: 'cell-stickers' }, stk[date].map((s) => el('span', { class: 'stk' }, stickerFace(s.shape)))));
       if (!logs.length && acts.some((a) => L.isRest(db, date, a.id))) body.append(el('div', { class: 'cell-mark faint' }, '🌙'));
       grid.append(el('button', {
         class: `cell${date === today ? ' today' : ''}${date > today ? ' future' : ''}`,
@@ -482,7 +488,7 @@ export function mountAdmin(root, db, { onReset, onSwitchRole } = {}) {
         field('이름', textIn(main().stickerParent || L.DEFAULT_STICKER_PARENT, (t) => db.set('settings', 'main', { ...main(), stickerParent: t || L.DEFAULT_STICKER_PARENT })))),
       giveSticker(today, false, true),
       section('붙인 스티커', ...list.map((s) => el('div', { class: 'claim' },
-        el('span', { class: 'reward-pic' }, s.shape || '⭐'),
+        el('span', { class: 'reward-pic' }, stickerFace(s.shape)),
         el('span', { class: 'reward-name' }, dateLabel(s.date), el('small', {}, s.note ? ` ${s.note}` : '')),
         btn('떼기', async () => { if (await confirmBox('이 스티커를 뗄까요?')) db.del('stickers', s.id); }))),
       list.length ? null : el('div', { class: 'empty-note' }, '없어요')));
@@ -566,6 +572,81 @@ export function mountAdmin(root, db, { onReset, onSwitchRole } = {}) {
       }));
   }
 
+  // ---------- 아침미션 · 잠자기 설정 ----------
+  function routinesView(today) {
+    const kind = state.rtKind || 'morning';
+    const r = L.routine(db, kind);
+    const save = (patch) => { const { kind: _k, ...rest } = r; db.set('settings', L.routineDocId(kind), { ...rest, ...patch }); };
+    const timeIn = (value, onChange) => el('input', {
+      type: 'time', class: 'f-in rt-time', value, step: 300,
+      onchange: (e) => { if (e.target.value) onChange(e.target.value); e.target.blur(); },
+    });
+    // 그림 고르기: 그림을 누르면 아래에 고를 그림들이 펼쳐진다
+    const iconPick = (key, icon, onPick) => {
+      const open = state.rtPick === key;
+      return [
+        el('button', { class: 'btn icon rt-ico' + (open ? ' on' : ''), onclick: () => { state.rtPick = open ? null : key; render(); }, 'aria-label': '그림 바꾸기' }, icon || '⭐'),
+        open ? el('div', { class: 'opts rt-icons' }, L.ROUTINE_ICONS.map((ic) =>
+          el('button', { class: 'opt' + (ic === icon ? ' on' : ''), onclick: () => { state.rtPick = null; onPick(ic); } }, ic))) : null,
+      ];
+    };
+    const prog = L.routineProgress(db, today, kind);
+    const done = L.routineDone(db, today, kind);
+
+    const tabsRow = el('div', { class: 'opts' }, L.ROUTINE_KINDS.map((k) => {
+      const x = L.routine(db, k);
+      return el('button', { class: 'opt' + (k === kind ? ' on' : ''), onclick: () => { state.rtKind = k; state.rtPick = null; render(); } }, `${x.icon} ${x.name}`);
+    }));
+
+    const events = L.sortedEvents(r);
+    const setEvents = (list) => save({ events: list });
+    const eventRows = events.map((e) => el('div', { class: 'rt-row' },
+      ...iconPick('ev_' + e.id, e.icon, (ic) => setEvents(events.map((x) => (x.id === e.id ? { ...x, icon: ic } : x)))),
+      timeIn(e.time, (t) => setEvents(events.map((x) => (x.id === e.id ? { ...x, time: t } : x)))),
+      textIn(e.label, (v) => setEvents(events.map((x) => (x.id === e.id ? { ...x, label: v || '일정' } : x)))),
+      btn('✕', async () => { if (await confirmBox(`"${e.label}" 일정을 지울까요?`)) setEvents(events.filter((x) => x.id !== e.id)); }, 'icon rt-del')));
+
+    const missions = r.missions || [];
+    const setMissions = (list) => save({ missions: list });
+    const move = (i, d) => {
+      const j = i + d;
+      if (j < 0 || j >= missions.length) return;
+      const arr = [...missions];
+      [arr[i], arr[j]] = [arr[j], arr[i]];
+      setMissions(arr);
+    };
+    const missionRows = missions.map((m, i) => el('div', { class: 'rt-row' },
+      ...iconPick('ms_' + m.id, m.icon, (ic) => setMissions(missions.map((x) => (x.id === m.id ? { ...x, icon: ic } : x)))),
+      textIn(m.label, (v) => setMissions(missions.map((x) => (x.id === m.id ? { ...x, label: v || '미션' } : x)))),
+      el('span', { class: 'rt-today' }, done[m.id] ? '✅' : ''),
+      btn('▲', () => move(i, -1), 'icon'), btn('▼', () => move(i, 1), 'icon'),
+      btn('✕', async () => { if (await confirmBox(`"${m.label}" 미션을 지울까요?`)) setMissions(missions.filter((x) => x.id !== m.id)); }, 'icon rt-del')));
+
+    return el('div', { class: 'stack' },
+      tabsRow,
+      section(`오늘 ${r.name}`,
+        el('div', { class: 'hint' }, prog.total ? `${prog.done} / ${prog.total}개 했어요${prog.all ? ' 🎉' : ''}` : '미션이 없어요'),
+        prog.done ? btn('오늘 한 것 모두 지우기', async () => {
+          if (await confirmBox(`오늘 ${r.name} 기록을 지울까요?`)) db.del('routineDays', L.routineDayId(today, kind));
+        }) : null),
+      section('⏰ 시간 바',
+        el('div', { class: 'hint' }, '아이 화면 맨 위에 이 시간만큼 가로 바로 보여 주고, 지금 시각을 표시해요.'),
+        field('시작', timeIn(r.start, (t) => save({ start: t }))),
+        field('끝', timeIn(r.end, (t) => save({ end: t })))),
+      section('📍 시간 바에 표시할 일정',
+        el('div', { class: 'hint' }, '예: 8시 20분 유치원 등원. 아이 화면에서 "등원까지 몇 분 남았어요"라고 알려 줘요.'),
+        ...eventRows,
+        btn('＋ 일정 추가', () => setEvents([...events, { id: uid(), time: L.fromMin(Math.min(L.routineRange(r)[1], L.routineRange(r)[0] + 60)), label: '새 일정', icon: '📍' }]))),
+      section('🧩 미션',
+        el('div', { class: 'hint' }, '아이가 그림 카드를 눌러 했어요로 체크해요. 그림을 누르면 바꿀 수 있어요. ✅는 오늘 한 미션이에요.'),
+        ...missionRows,
+        btn('＋ 미션 추가', () => setMissions([...missions, { id: uid(), label: '새 미션', icon: '⭐' }]))),
+      el('div', { class: 'row gap' },
+        btn('기본값으로 되돌리기', async () => {
+          if (await confirmBox(`${r.name}의 시간·일정·미션을 처음 상태로 되돌릴까요?`)) db.del('settings', L.routineDocId(kind));
+        })));
+  }
+
   function settingsView() {
     const perm = 'Notification' in window ? Notification.permission : 'none';
     const parts = [
@@ -625,6 +706,7 @@ export function mountAdmin(root, db, { onReset, onSwitchRole } = {}) {
       case 'rewards': body = rewardsView(); break;
       case 'preview': body = previewView(); break;
       case 'settings': body = settingsView(); break;
+      case 'routines': body = routinesView(today); break;
       default: body = el('div', {});
     }
     const rootName = state.stack[0].name;
@@ -641,8 +723,8 @@ export function mountAdmin(root, db, { onReset, onSwitchRole } = {}) {
         el('span', { class: 'a-sub' }, db.mode === 'local' ? '체험 모드' : '')),
       el('main', { class: 'a-main', dataset: { view: v.name } }, body),
       el('nav', { class: 'a-nav' },
-        navItem('today', '🏠', '오늘'), navItem('records', '📅', '기록'), navItem('acts', '🧩', '활동'), navItem('rest', '🌙', '쉬는날'), navItem('badges', '🏅', '배지'),
-        navItem('stickers', '⭐', '스티커'), navItem('rewards', '🎁', '보상'), navItem('preview', '👀', '미리보기'), navItem('settings', '⚙️', '설정'))));
+        navItem('today', '🏠', '오늘'), navItem('records', '📅', '기록'), navItem('acts', '🧩', '활동'), navItem('routines', '⏰', '하루미션'), navItem('rest', '🌙', '쉬는날'),
+        navItem('badges', '🏅', '배지'), navItem('stickers', '⭐', '스티커'), navItem('rewards', '🎁', '보상'), navItem('preview', '👀', '미리보기'), navItem('settings', '⚙️', '설정'))));
     const m = root.querySelector('.a-main');
     if (sameView) m.scrollTop = scroll;
 

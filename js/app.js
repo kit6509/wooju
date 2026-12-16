@@ -1,6 +1,6 @@
 // 시작점: 기기 연결(가족 키, 아이/관리자) → 저장소 열기 → 화면 올리기
 import { el, clear, makeFamilyKey, validFamilyKey, todayStr } from './util.js';
-import { ensureBadges } from './logic.js';
+import { ensureBadges, withAllColors } from './logic.js';
 import { openDb, isCloudConfigured } from './db.js';
 import { seedFamily } from './seed.js';
 import { mountKid } from './kid.js';
@@ -112,6 +112,16 @@ async function start() {
     }
     db.set('settings', 'main', { ...db.get('settings', 'main'), climbEvery5: true });
     ensureBadges(db, todayStr());
+  }
+  // 클라이밍 색을 흰색~보라 7가지까지 갖춘다 (새로 더한 파랑·빨강·보라는 숨긴 채로)
+  const main2 = db.get('settings', 'main');
+  if (main2 && !main2.colors7) {
+    for (const a of db.list('activities')) {
+      if (a.kind !== 'climbing') continue;
+      const next = withAllColors(a);
+      if (next) db.set('activities', a.id, { ...a, colors: next });
+    }
+    db.set('settings', 'main', { ...db.get('settings', 'main'), colors7: true });
   }
   // 배지를 지금 기록과 맞춘다 (기록이 없는데 남아 있던 배지를 지운다). 자료를 못 불러온 상태에서는 건드리지 않는다.
   if (db.list('activities').length && db.get('settings', 'main')) ensureBadges(db, todayStr());
