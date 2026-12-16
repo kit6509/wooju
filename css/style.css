@@ -514,3 +514,23 @@ body { position: fixed; inset: 0; width: 100%; }
 .note-all h3 { margin: 0 0 6px; font-size: 16px; }
 /* 아이 전체 화면의 한마디 */
 .note-panel .note-bubble:first-of-type { margin-top: 0; }
+
+/* 하고 싶은 말 (아이) */
+.talk-btns { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.talk-btn { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 16px 10px; border-radius: 22px; border: 3px solid #cfe0ff; background: #eef4ff; font-size: 22px; font-weight: 800; color: #2f4a80; cursor: pointer; }
+.talk-btn.mom { border-color: #ffd0e2; background: #fff0f6; color: #8a2f55; }
+.talk-ico { font-size: 44px; line-height: 1; }
+.talk-modal { display: flex; flex-direction: column; align-items: stretch; gap: 16px; }
+.talk-text { min-height: 120px; border-radius: 22px; border: 3px solid #f2cd6b; background: #fff6dc; padding: 18px; font-size: 28px; font-weight: 800; line-height: 1.4; white-space: pre-line; word-break: break-word; }
+.talk-text.empty { color: #b59a52; font-size: 22px; font-weight: 700; display: flex; align-items: center; justify-content: center; text-align: center; }
+.talk-mic { display: flex; align-items: center; justify-content: center; gap: 14px; padding: 18px; border-radius: 999px; border: none; background: var(--main, #e0457b); color: #fff; font-size: 24px; font-weight: 800; cursor: pointer; }
+.talk-mic-ico { font-size: 44px; line-height: 1; }
+.talk-mic.on { background: #2fb36b; animation: talk-pulse 1.2s ease-in-out infinite; }
+@keyframes talk-pulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(47, 179, 107, .5); } 50% { box-shadow: 0 0 0 16px rgba(47, 179, 107, 0); } }
+.talk-actions { justify-content: center; flex-wrap: wrap; }
+/* 아이가 보낸 말 (관리자) */
+.talk-row.new { border-color: #e0457b; background: #fff0f6; }
+/* 폰 알림 설정 */
+.push-topic { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.push-topic code { background: #f3f0fa; border-radius: 8px; padding: 6px 8px; font-size: 13px; word-break: break-all; user-select: all; }
+.push-steps { margin: 6px 0 10px; padding-left: 20px; line-height: 1.6; }
