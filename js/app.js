@@ -1,6 +1,6 @@
 // 시작점: 기기 연결(가족 키, 아이/관리자) → 저장소 열기 → 화면 올리기
 import { el, clear, makeFamilyKey, validFamilyKey, todayStr } from './util.js';
-import { ensureBadges, withAllColors, migrateLogNotes } from './logic.js';
+import { ensureBadges, withAllColors, withColorOrder, visibleColors, levelIndex, colorBadgeTotals, migrateLogNotes } from './logic.js';
 import { openDb, isCloudConfigured } from './db.js';
 import { seedFamily } from './seed.js';
 import { mountKid } from './kid.js';
@@ -123,6 +123,22 @@ async function start() {
       if (next) db.set('activities', a.id, { ...a, colors: next });
     }
     db.set('settings', 'main', { ...db.get('settings', 'main'), colors7: true });
+  }
+  // 클라이밍 색을 난이도 순서(흰-노-주-초-파-빨)로 바꾸고 파랑·빨강을 보이게 한다.
+  // 순서가 바뀌어 레벨이 달라져도 "레벨 업" 축하가 잘못 뜨지 않게 지금 레벨을 본 것으로 둔다.
+  const main4 = db.get('settings', 'main');
+  if (main4 && !main4.colorsOrder6) {
+    const levelSeen = { ...(main4.levelSeen || {}) };
+    for (const a of db.list('activities')) {
+      if (a.kind !== 'climbing') continue;
+      const next = withColorOrder(a);
+      if (!next) continue;
+      const act = { ...a, colors: next };
+      db.set('activities', a.id, act);
+      const vis = visibleColors(act);
+      if (levelSeen[a.id] && vis.length) levelSeen[a.id] = vis[levelIndex(act, colorBadgeTotals(db, act))].id;
+    }
+    db.set('settings', 'main', { ...db.get('settings', 'main'), levelSeen, colorsOrder6: true });
   }
   // 활동마다 붙던 부모 메모를 날짜 메모(dayNotes)로 옮긴다
   const main3 = db.get('settings', 'main');

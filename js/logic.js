@@ -26,13 +26,14 @@ export const SKIPS = [
   { id: 'skip', name: '그냥 안 했어요', icon: '🙅' },
 ];
 export const DEFAULT_COLORS = [
+  // 쉬운 것부터 어려운 순서: 흰색-노랑-주황-초록-파랑-빨강
   { id: 'white', name: '흰색', hex: '#FFFFFF', order: 1 },
-  { id: 'orange', name: '주황', hex: '#FF8A00', order: 2 },
-  { id: 'yellow', name: '노랑', hex: '#FFD400', order: 3 },
+  { id: 'yellow', name: '노랑', hex: '#FFD400', order: 2 },
+  { id: 'orange', name: '주황', hex: '#FF8A00', order: 3 },
   { id: 'green', name: '초록', hex: '#2DB84D', order: 4 },
+  { id: 'blue', name: '파랑', hex: '#2F7DF6', order: 5 },
+  { id: 'red', name: '빨강', hex: '#E5383B', order: 6 },
   // 나중을 위해 미리 만들어 둔 색: 처음에는 숨겨 두고, 관리자 활동 화면에서 "보이기"를 누르면 아이 화면에 나온다
-  { id: 'blue', name: '파랑', hex: '#2F7DF6', order: 5, hidden: true },
-  { id: 'red', name: '빨강', hex: '#E5383B', order: 6, hidden: true },
   { id: 'purple', name: '보라', hex: '#8B4FD8', order: 7, hidden: true },
 ];
 // 이미 만든 클라이밍 활동에 없는 기본 색을 맨 뒤에 (숨긴 채로) 더한다. 바뀌었으면 새 colors, 아니면 null
@@ -44,6 +45,22 @@ export function withAllColors(act) {
   if (!add.length) return null;
   const top = have.reduce((m, c) => Math.max(m, c.order || 0), 0);
   return [...have, ...add.map((c, i) => ({ ...c, order: top + i + 1, hidden: true }))];
+}
+// 이미 만든 클라이밍 활동의 기본 색을 난이도 순서(흰-노-주-초-파-빨)로 맞추고 파랑·빨강을 보이게 한다.
+// 직접 더한 색은 기본 색 뒤에 원래 순서대로 둔다. 바뀌었으면 새 colors, 아니면 null
+export function withColorOrder(act) {
+  const have = [...(act.colors || [])].sort(byOrder);
+  const defOf = (c) => DEFAULT_COLORS.find((d) => d.id === c.id || d.name === c.name);
+  let extra = DEFAULT_COLORS.length;
+  const next = have.map((c) => {
+    const d = defOf(c);
+    if (!d) return { ...c, order: ++extra };
+    const out = { ...c, order: d.order };
+    if (d.id === 'blue' || d.id === 'red') delete out.hidden;
+    return out;
+  }).sort(byOrder);
+  const same = next.length === have.length && next.every((c, i) => c.id === have[i].id && c.order === have[i].order && !!c.hidden === !!have[i].hidden);
+  return same ? null : next;
 }
 export const STICKER_SHAPES = ['⭐', '❤️', '👑', '🌈', '🦄', '🍀', '🎀', '🌸'];
 // 고를 수 있는 스티커 모양: 기본 모양 + 활동 아이콘 + 클라이밍 배지 색 메달("medal:#색", 숨긴 색 포함)
