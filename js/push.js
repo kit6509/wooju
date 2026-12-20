@@ -36,7 +36,7 @@ export async function sendPush(db, event, title, message, { force = false } = {}
   const c = pushConf(db);
   if (!c || !c.topic) return false;
   if (!force && !pushOn(db, event)) return false;
-  const body = { topic: c.topic, title, message: message || '눌러서 확인해요', priority: event === 'message' ? 4 : 3 };
+  const body = { topic: c.topic, title, message: message || '눌러서 확인해요', priority: 4 };
   if (window.__pushHook) { window.__pushHook(body); return true; } // 확인용 (실제로 보내지 않는다)
   try {
     // JSON 글자로 보내면 브라우저가 따로 허락을 묻지 않는 단순 요청이 된다
