@@ -1,6 +1,6 @@
 // 관리자 화면 (부모 폰): 오늘, 기록, 활동 관리, 더보기(쉬는 날·배지·스티커·보상·미리보기·설정)
 import {
-  el, clear, uid, todayStr, addDays, monthOf, addMonths, monthLabel, DOW_KO, dateLabel, dayNum, monthCells,
+  el, clear, uid, todayStr, addDays, monthOf, addMonths, monthLabel, DOW_KO, dateLabel, dayNum, monthCells, APP_VERSION,
 } from './util.js';
 import { face, medal, tape, stickerFace } from './faces.js';
 import * as L from './logic.js';
@@ -8,7 +8,7 @@ import { recordForm } from './recordform.js';
 import { celebrate, praiseDone, confirmBox, toast, speak, setBackHandler, setBackLevel, typingIn } from './ui.js';
 import { qrSvg, joinLink } from './qr.js';
 import { mountKid } from './kid.js';
-import { PUSH_EVENTS, PUSH_SERVER, makeTopic, pushConf, sendPush, getLastPushError } from './push.js';
+import { PUSH_EVENTS, pushConf, sendPush, getLastPushError, findTelegramChatId } from './push.js';
 
 const EMOJIS = ['🤸', '🎨', '🧗', '🏊', '🎹', '⚽', '🥋', '🩰', '🎻', '📚', '🚴', '🏃', '🎤', '🧩', '🎾', '🏀'];
 const SECTION_TITLE = {
@@ -310,42 +310,60 @@ export function mountAdmin(root, db, { onReset, onSwitchRole } = {}) {
       all.length > shown.length ? btn(`더 보기 (${all.length - shown.length}개)`, () => { state.talkMore = true; render(); }) : null);
   }
 
-  // ---------- 폰 알림 (ntfy) ----------
+  // ---------- 폰 알림 (텔레그램) ----------
   function pushSection() {
-    const c = pushConf(db);
-    const save = (patchObj) => db.set('settings', 'main', { ...main(), ntfy: { ...(pushConf(db) || {}), ...patchObj } });
-    const intro = el('div', { class: 'hint' }, '앱을 닫아 둬도 이 폰에 알림이 와요. 플레이스토어에서 무료 앱 "ntfy"를 깔고, 아래 채널 이름을 구독하면 돼요. 회원가입은 필요 없어요.');
-    if (!c || !c.topic) {
-      return section('📱 폰 알림 (ntfy)', intro,
-        btn('알림 채널 만들기', () => { save({ on: true, topic: makeTopic(), events: {}, showText: true }); toast('채널을 만들었어요. ntfy 앱에서 구독해 주세요'); }, 'primary big'));
-    }
+    const c = pushConf(db) || {};
+    const save = (patchObj) => db.set('settings', 'main', { ...main(), telegram: { ...(pushConf(db) || {}), ...patchObj } });
     const ev = c.events || {};
     const toggle = (label, on, fn) => el('button', { class: `opt${on ? ' on' : ''}`, onclick: fn }, on ? '✅ ' : '⬜ ', label);
-    return section('📱 폰 알림 (ntfy)', intro,
-      el('div', { class: 'opts' }, toggle(c.on ? '알림 켜짐' : '알림 꺼짐', !!c.on, () => save({ on: !c.on }))),
-      field('채널 이름', el('div', { class: 'push-topic' },
-        el('code', {}, c.topic),
-        btn('📋 복사', async () => {
-          try { await navigator.clipboard.writeText(c.topic); toast('복사했어요. ntfy 앱에 붙여 넣어요'); } catch (e) { toast('복사하지 못했어요. 글자를 길게 눌러 복사해요'); }
-        }, 'icon-text'))),
+    const tokenIn = el('input', {
+      type: 'password', class: 'f-in', value: c.botToken || '', placeholder: '123456789:ABC...',
+      autocomplete: 'off', spellcheck: false,
+    });
+    const chatIn = el('input', {
+      type: 'text', class: 'f-in', value: c.chatId || '', placeholder: '예: 123456789',
+      inputmode: 'numeric', autocomplete: 'off', spellcheck: false,
+    });
+    const inputValues = () => ({ botToken: tokenIn.value.trim(), chatId: chatIn.value.trim() });
+    // 화면을 다시 그릴 때 입력 중인 값이 날아가지 않게, 비어 있지 않은 입력값도 함께 저장한다
+    const saveWithInputs = (patchObj) => {
+      const v = inputValues();
+      save({ ...(v.botToken ? { botToken: v.botToken } : {}), ...(v.chatId ? { chatId: v.chatId } : {}), ...patchObj });
+    };
+    return section('📱 폰 알림 (텔레그램)',
+      el('div', { class: 'hint' }, '앱을 닫아 둬도 이 폰의 텔레그램으로 알림이 와요. 텔레그램 앱에서 봇을 하나 만들면 돼요 (무료, 회원가입은 텔레그램 앱에서 한 번만).'),
       el('ol', { class: 'push-steps' },
-        el('li', {}, '플레이스토어에서 "ntfy" 앱을 깔아요 (무료)'),
-        el('li', {}, '앱에서 ＋ 를 누르고 위의 채널 이름을 붙여 넣은 뒤 구독해요'),
-        el('li', {}, '아래 "시험 알림 보내기"를 눌러 폰에 알림이 오는지 확인해요')),
+        el('li', {}, '텔레그램 ', el('b', {}, '@BotFather'), '에서 ', el('b', {}, '/newbot'), '으로 봇 만들고 ', el('b', {}, '봇 토큰'), ' 복사'),
+        el('li', {}, '아래에 봇 토큰 넣고 저장한 뒤, 내 봇 방에서 ', el('b', {}, '시작(/start)'), ' 누르기'),
+        el('li', {}, el('b', {}, '🔍 내 챗 ID 자동 찾기'), ' 누르기'),
+        el('li', {}, el('b', {}, '🔔 시험 알림 보내기'), '로 폰에 뜨는지 확인')),
+      el('div', { class: 'opts' }, toggle(c.on ? '알림 켜짐' : '알림 꺼짐', !!c.on, () => saveWithInputs({ on: !c.on }))),
+      field('봇 토큰', tokenIn),
+      field('챗 ID', chatIn),
       el('div', { class: 'row gap' },
-        el('a', { class: 'btn', href: `ntfy://${PUSH_SERVER.replace(/^https:\/\//, '')}/${c.topic}` }, 'ntfy 앱에서 바로 구독'),
+        btn('저장', () => { save(inputValues()); toast('저장했어요'); }),
+        btn('🔍 내 챗 ID 자동 찾기', async () => {
+          const { botToken } = inputValues();
+          if (!botToken) { toast('봇 토큰을 먼저 넣어 주세요'); return; }
+          save({ botToken });
+          const got = await findTelegramChatId(botToken);
+          if (!got.ok) { toast(got.error || '챗 ID를 찾지 못했어요'); return; }
+          save({ botToken, chatId: got.chatId, on: true });
+          toast(`챗 ID를 찾았어요 (${got.label})`);
+        }),
         btn('🔔 시험 알림 보내기', async () => {
+          const v = inputValues();
+          const patchObj = {};
+          if (v.botToken) patchObj.botToken = v.botToken;
+          if (v.chatId) patchObj.chatId = v.chatId;
+          if (Object.keys(patchObj).length) save(patchObj);
           const ok = await sendPush(db, 'test', '🔔 우주 시험 알림', '이 알림이 보이면 연결됐어요', { force: true });
           toast(ok ? '보냈어요. 폰에 알림이 왔는지 봐요' : `보내지 못했어요 (${getLastPushError() || '원인 미상'})`);
         }, 'primary')),
       el('div', { class: 'q-label' }, '알려 줄 것'),
-      el('div', { class: 'opts' }, PUSH_EVENTS.map((e) => toggle(e.label, ev[e.id] !== false, () => save({ events: { ...ev, [e.id]: ev[e.id] === false } })))),
-      el('div', { class: 'opts' }, toggle('아이가 보낸 말 내용도 알림에 보이기', c.showText !== false, () => save({ showText: c.showText === false }))),
-      el('div', { class: 'hint' }, '채널 이름을 아는 사람은 이 알림을 볼 수 있어요. 다른 사람에게 알려 주지 마세요. 알림이 늦게 오면 폰 설정에서 ntfy 앱의 배터리 최적화를 꺼 주세요. 알림은 아이 태블릿이 인터넷에 연결돼 있을 때 보내져요.'),
-      btn('채널 이름 새로 만들기', async () => {
-        if (!(await confirmBox('채널 이름을 바꿀까요? ntfy 앱에서 새 이름으로 다시 구독해야 해요'))) return;
-        save({ topic: makeTopic() });
-      }));
+      el('div', { class: 'opts' }, PUSH_EVENTS.map((e) => toggle(e.label, ev[e.id] !== false, () => saveWithInputs({ events: { ...ev, [e.id]: ev[e.id] === false } })))),
+      el('div', { class: 'opts' }, toggle('아이가 보낸 말 내용도 알림에 보이기', c.showText !== false, () => saveWithInputs({ showText: c.showText === false }))),
+      el('div', { class: 'hint' }, '봇 토큰을 아는 사람은 이 봇으로 알림을 보낼 수 있어요. 다른 사람에게 알려 주지 마세요. 알림은 아이 태블릿이 인터넷에 연결돼 있을 때 보내져요. 알림이 늦게 오면 폰 설정에서 텔레그램 앱의 배터리 최적화를 꺼 주세요.'));
   }
 
   // ---------- 오늘 ----------
@@ -770,7 +788,7 @@ export function mountAdmin(root, db, { onReset, onSwitchRole } = {}) {
     const perm = 'Notification' in window ? Notification.permission : 'none';
     const parts = [
       section('알림',
-        el('div', { class: 'hint' }, '아이가 스티커나 보상을 부탁하면 이 폰에 알려 줘요. 앱 화면을 내려 둔 동안에 오고, 앱을 완전히 닫으면 오지 않아요. 앱을 닫아도 받으려면 아래 "폰 알림 (ntfy)"을 켜요.'),
+        el('div', { class: 'hint' }, '아이가 스티커나 보상을 부탁하면 이 폰에 알려 줘요. 앱 화면을 내려 둔 동안에 오고, 앱을 완전히 닫으면 오지 않아요. 앱을 닫아도 받으려면 아래 "폰 알림 (텔레그램)"을 켜요.'),
         perm === 'granted' ? el('span', { class: 'pill' }, '🔔 알림이 켜져 있어요')
           : perm === 'denied' ? el('div', { class: 'empty-note' }, '이 기기에서 알림이 막혀 있어요. 브라우저(앱) 설정에서 알림을 허용해요')
             : perm === 'none' ? el('div', { class: 'empty-note' }, '이 기기는 알림을 쓸 수 없어요')
@@ -840,7 +858,8 @@ export function mountAdmin(root, db, { onReset, onSwitchRole } = {}) {
       el('header', { class: 'a-head' },
         state.stack.length > 1 ? btn('‹', back, 'icon') : el('span', { class: 'a-logo' }, '🚀'),
         el('h1', {}, SECTION_TITLE[v.name] || ''),
-        el('span', { class: 'a-sub' }, db.mode === 'local' ? '체험 모드' : '')),
+        el('span', { class: 'a-sub' }, db.mode === 'local' ? '체험 모드' : ''),
+        el('span', { class: 'ver', title: '앱 버전' }, APP_VERSION)),
       el('main', { class: 'a-main', dataset: { view: v.name } }, body),
       el('nav', { class: 'a-nav' },
         navItem('today', '🏠', '오늘'), navItem('records', '📅', '기록'), navItem('acts', '🧩', '활동'), navItem('routines', '⏰', '하루미션'), navItem('rest', '🌙', '쉬는날'),

@@ -1,7 +1,7 @@
 // 아이 화면 (태블릿): 큰 달력, 오늘 할 일, 활동별 탭, 스티커/보상/배지, 축하 화면
 import {
   el, clear, uid, todayStr, addDays, monthOf, addMonths, monthLabel, shortMonth,
-  DOW_KO, dateLabel, dayNum, monthCells, lastMonths,
+  DOW_KO, dateLabel, dayNum, monthCells, lastMonths, APP_VERSION,
 } from './util.js';
 import { face, medal, tape, stickerFace } from './faces.js';
 import * as L from './logic.js';
@@ -803,7 +803,7 @@ export function mountKid(root, db, { preview = false } = {}) {
     }
     tabs.append(mk('stickers', '⭐', '칭찬스티커', 0, `⭐ ${L.stickerBoard(db).total}`, state.tab === 'stickers'));
 
-    const right = el('div', { class: 'top-right' });
+    const right = el('div', { class: 'top-right' }, el('span', { class: 'ver', title: '앱 버전' }, APP_VERSION));
     if (!preview) {
       const qr = el('button', { class: 'qr-corner', 'aria-label': '관리자 연결 (2초 누르기)' }, '▦');
       const start = () => { timer = setTimeout(() => { state.modal = { kind: 'qr' }; render(); }, 2000); };

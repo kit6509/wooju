@@ -3,6 +3,9 @@
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
+// 앱 버전 (sw.js의 CACHE 'wooju-v7'과 맞춘다. 캐시를 올리면 여기도 함께 올린다)
+export const APP_VERSION = 'v7';
+
 function append(node, children) {
   for (const c of children.flat(Infinity)) {
     if (c == null || c === false || c === true) continue;

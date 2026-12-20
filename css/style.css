@@ -239,6 +239,8 @@ small { color: var(--sub); font-weight: 400; }
 .a-head .btn { background: rgba(255, 255, 255, .15); color: #fff; border-color: transparent; }
 .a-logo { font-size: 28px; }
 .a-sub { font-size: 13px; opacity: .8; }
+/* 앱 버전 표시 (관리자·아이 화면 머리말 오른쪽에 작게) */
+.ver { font-size: 11px; font-weight: 700; opacity: .55; letter-spacing: .03em; flex: none; user-select: none; -webkit-user-select: none; }
 .a-main { flex: 1; overflow-y: auto; padding: 12px; }
 .a-nav { display: grid; grid-template-columns: repeat(4, 1fr); background: #fff; border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom); }
 .nav-item { border: 0; background: none; min-height: 62px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; font-size: 14px; font-weight: 700; color: var(--sub); }
