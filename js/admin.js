@@ -8,7 +8,7 @@ import { recordForm } from './recordform.js';
 import { celebrate, praiseDone, confirmBox, toast, speak, setBackHandler, setBackLevel, typingIn } from './ui.js';
 import { qrSvg, joinLink } from './qr.js';
 import { mountKid } from './kid.js';
-import { PUSH_EVENTS, PUSH_SERVER, makeTopic, pushConf, sendPush } from './push.js';
+import { PUSH_EVENTS, PUSH_SERVER, makeTopic, pushConf, sendPush, getLastPushError } from './push.js';
 
 const EMOJIS = ['🤸', '🎨', '🧗', '🏊', '🎹', '⚽', '🥋', '🩰', '🎻', '📚', '🚴', '🏃', '🎤', '🧩', '🎾', '🏀'];
 const SECTION_TITLE = {
@@ -336,7 +336,7 @@ export function mountAdmin(root, db, { onReset, onSwitchRole } = {}) {
         el('a', { class: 'btn', href: `ntfy://${PUSH_SERVER.replace(/^https:\/\//, '')}/${c.topic}` }, 'ntfy 앱에서 바로 구독'),
         btn('🔔 시험 알림 보내기', async () => {
           const ok = await sendPush(db, 'test', '🔔 우주 시험 알림', '이 알림이 보이면 연결됐어요', { force: true });
-          toast(ok ? '보냈어요. 폰에 알림이 왔는지 봐요' : '보내지 못했어요. 인터넷을 확인해요');
+          toast(ok ? '보냈어요. 폰에 알림이 왔는지 봐요' : `보내지 못했어요 (${getLastPushError() || '원인 미상'})`);
         }, 'primary')),
       el('div', { class: 'q-label' }, '알려 줄 것'),
       el('div', { class: 'opts' }, PUSH_EVENTS.map((e) => toggle(e.label, ev[e.id] !== false, () => save({ events: { ...ev, [e.id]: ev[e.id] === false } })))),

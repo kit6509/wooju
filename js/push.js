@@ -31,18 +31,29 @@ export function pushOn(db, event) {
   return !event || !c.events || c.events[event] !== false;
 }
 
+// 마지막 sendPush()가 실패한 원인 (성공하면 빈 문자열)
+let lastPushError = '';
+export function getLastPushError() { return lastPushError; }
+
 // event: PUSH_EVENTS의 id. force: 꺼져 있어도 보낸다 (시험 알림)
 export async function sendPush(db, event, title, message, { force = false } = {}) {
+  lastPushError = '';
   const c = pushConf(db);
-  if (!c || !c.topic) return false;
-  if (!force && !pushOn(db, event)) return false;
+  if (!c || !c.topic) { lastPushError = '채널(topic) 설정 없음'; return false; }
+  if (!force && !pushOn(db, event)) { lastPushError = '알림 꺼짐'; return false; }
   const body = { topic: c.topic, title, message: message || '눌러서 확인해요', priority: 4 };
   if (window.__pushHook) { window.__pushHook(body); return true; } // 확인용 (실제로 보내지 않는다)
   try {
     // JSON 글자로 보내면 브라우저가 따로 허락을 묻지 않는 단순 요청이 된다
     const r = await fetch(PUSH_SERVER + '/', { method: 'POST', body: JSON.stringify(body) });
-    return r.ok;
+    if (!r.ok) {
+      const txt = (await r.text().catch(() => '')).replace(/\s+/g, ' ').trim();
+      lastPushError = 'HTTP ' + r.status + (txt ? ': ' + txt.slice(0, 80) : '');
+      return false;
+    }
+    return true;
   } catch (e) {
+    lastPushError = (e && (e.name ? `${e.name}: ${e.message}` : String(e))) || '알 수 없는 오류';
     return false; // 인터넷이 끊겨도 앱은 그대로 쓴다
   }
 }

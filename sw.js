@@ -1,5 +1,5 @@
 // 서비스 워커: 인터넷이 되면 항상 최신 파일을, 안 되면 저장해 둔 파일을 쓴다.
-const CACHE = 'wooju-v5';
+const CACHE = 'wooju-v6';
 const PRECACHE = [
   './', 'index.html', 'manifest.webmanifest', 'css/style.css',
   'js/app.js', 'js/admin.js', 'js/kid.js', 'js/recordform.js', 'js/db.js', 'js/logic.js', 'js/ui.js',
