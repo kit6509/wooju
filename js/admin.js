@@ -5,7 +5,7 @@ import {
 import { face, medal, tape, stickerFace } from './faces.js';
 import * as L from './logic.js';
 import { recordForm } from './recordform.js';
-import { celebrate, praiseDone, confirmBox, toast, speak, setBackHandler, setBackLevel, typingIn } from './ui.js';
+import { celebrate, praiseDone, confirmBox, toast, speak, setBackHandler, setBackLevel, typingIn, listKoreanVoices, getTtsVoicePref, setTtsVoicePref } from './ui.js';
 import { qrSvg, joinLink } from './qr.js';
 import { mountKid } from './kid.js';
 import { PUSH_EVENTS, pushConf, sendPush, getLastPushError, findTelegramChatId } from './push.js';
@@ -784,6 +784,40 @@ export function mountAdmin(root, db, { onReset, onSwitchRole } = {}) {
         })));
   }
 
+  // ---------- 읽어주기 목소리 (이 기기에 있는 한국어 목소리 중에서 고른다) ----------
+  function ttsVoiceSection() {
+    const sel = el('select', {
+      class: 'f-in',
+      onchange: (e) => { setTtsVoicePref(e.target.value); toast('목소리 설정을 저장했어요'); },
+    });
+    const fill = () => {
+      const cur = getTtsVoicePref();
+      clear(sel);
+      sel.append(
+        el('option', { value: '' }, '자동 (기기 기본 한국어 우선)'),
+        el('option', { value: 'system' }, '예전 방식 (기기 기본 그대로)'),
+        ...listKoreanVoices().map((v) => el('option', { value: v.voiceURI || v.name }, `${v.name}${v.default ? ' · 기본' : ''}`)));
+      sel.value = cur;
+      if (sel.selectedIndex < 0) sel.value = ''; // 저장해 둔 목소리가 이 기기에 없으면 자동으로 보인다
+    };
+    fill();
+    // 목소리 목록이 늦게 올 때(voiceschanged)도 다시 채운다
+    if ('speechSynthesis' in window) {
+      const onVoices = () => {
+        if (!sel.isConnected) {
+          try { speechSynthesis.removeEventListener('voiceschanged', onVoices); } catch (e) { /* 무시 */ }
+          return;
+        }
+        fill();
+      };
+      try { speechSynthesis.addEventListener('voiceschanged', onVoices); } catch (e) { /* 무시 */ }
+    }
+    return section('🔊 읽어주기 목소리',
+      el('div', { class: 'hint' }, '아이 화면에서 읽어 줄 때 쓰는 목소리예요. 이 기기에 있는 한국어 목소리 가운데 고를 수 있어요. "🔊 들어보기"로 미리 들어 봐요.'),
+      field('목소리', sel),
+      el('div', { class: 'row gap' }, btn('🔊 들어보기', () => speak('우주야, 오늘도 정말 잘했어!'))));
+  }
+
   function settingsView() {
     const perm = 'Notification' in window ? Notification.permission : 'none';
     const parts = [
@@ -796,6 +830,7 @@ export function mountAdmin(root, db, { onReset, onSwitchRole } = {}) {
       pushSection(),
       section('한마디 보내는 이름',
         field('아이에게 보이는 이름', textIn(senderName(), (t) => db.set('settings', 'main', { ...main(), senderName: t || '엄마' })))),
+      ttsVoiceSection(),
       qrBlock('📱 태블릿 연결 QR', 'kid', '아이 태블릿 Chrome에서 이 앱 주소를 열고, 처음 화면에서 이 QR을 찍거나 아래 주소를 붙여 넣어요.'),
       qrBlock('🧑 관리자 추가 QR', 'admin', '다른 부모님 폰을 관리자로 연결할 때 써요.'),
       section('데이터',

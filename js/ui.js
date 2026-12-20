@@ -5,6 +5,7 @@ import { el } from './util.js';
 // 안드로이드/크롬은 u.lang만 정해 두면 기본(외국어) 목소리로 읽는 경우가 있어, 한국어 목소리를 직접 골라 넣는다.
 const KOREAN_VOICE_HINTS = ['google 한국', 'ko-kr-x-ism', 'ko-kr-x-kob', 'yuna', 'sora', 'sunhi', 'heami', 'samsung'];
 const NON_KOREAN_HINTS = ['chinese', 'japanese', 'english', 'espanol', 'español', 'francais', 'français', 'deutsch', '中文', '日本語', '영어', '일본어', '중국어'];
+const TTS_VOICE_KEY = 'wooju_tts_voice';
 
 // 목소리 목록을 미리 불러 두고, 목록이 늦게 올 때(voiceschanged)도 받아 둔다.
 if ('speechSynthesis' in window) {
@@ -18,7 +19,20 @@ function voiceLang(v) {
   return String((v && v.lang) || '').toLowerCase().replace(/_/g, '-');
 }
 
-export function pickKoreanVoice(voices) {
+// 한국어 목소리 점수: 기기(OS) 기본 목소리 > ko-KR > 자연스러운 목소리 > 이름에 한국어 > 기기 내장
+function koreanVoiceScore(v) {
+  const lang = voiceLang(v);
+  const name = String(v.name || '').toLowerCase();
+  let score = 0;
+  if (v && v.default) score += 200; // 기기 기본 목소리가 이름순 상관없이 항상 1순위
+  if (lang === 'ko-kr' || lang.startsWith('ko-kr')) score += 100; // ko-kr 우선
+  if (KOREAN_VOICE_HINTS.some((h) => name.includes(h))) score += 50; // 자연스러운 한국어 목소리 우선
+  if (name.includes('한국') || name.includes('korean') || name.includes('ko-kr')) score += 10;
+  if (v && v.localService) score += 1; // 점수가 같으면 기기에 내장된 목소리 쪽
+  return score;
+}
+
+function rankedKoreanVoices(voices) {
   let list = voices;
   if (!list) {
     try { list = ('speechSynthesis' in window) ? speechSynthesis.getVoices() : []; } catch (e) { list = []; }
@@ -29,16 +43,43 @@ export function pickKoreanVoice(voices) {
     if (!lang.startsWith('ko')) continue; // 한국어가 아닌 목소리는 제외
     const name = String(v.name || '').toLowerCase();
     if (NON_KOREAN_HINTS.some((h) => name.includes(h))) continue; // 이름부터 다른 언어인 것도 제외
-    let score = 0;
-    if (lang === 'ko-kr' || lang.startsWith('ko-kr')) score += 100; // ko-kr 우선
-    if (KOREAN_VOICE_HINTS.some((h) => name.includes(h))) score += 50; // 자연스러운 한국어 목소리 우선
-    if (name.includes('한국') || name.includes('korean') || name.includes('ko-kr')) score += 10;
-    if (v.localService) score += 1; // 점수가 같으면 기기에 내장된 목소리 쪽
-    ranked.push({ v, score });
+    ranked.push({ v, score: koreanVoiceScore(v) });
   }
-  if (!ranked.length) return null;
   ranked.sort((a, b) => b.score - a.score || String(a.v.name || '').localeCompare(String(b.v.name || '')));
-  return ranked[0].v;
+  return ranked;
+}
+
+export function pickKoreanVoice(voices) {
+  const ranked = rankedKoreanVoices(voices);
+  return ranked.length ? ranked[0].v : null;
+}
+
+// 설정 화면의 목소리 목록 (pickKoreanVoice와 같은 점수 순서)
+export function listKoreanVoices(voices) {
+  return rankedKoreanVoices(voices).map((r) => r.v);
+}
+
+// 이 기기에 저장해 둔 목소리 고르기 값 ('' = 자동, 'system' = 예전 방식, 그 밖 = voiceURI 또는 이름)
+export function getTtsVoicePref() {
+  try { return localStorage.getItem(TTS_VOICE_KEY) || ''; } catch (e) { return ''; }
+}
+
+export function setTtsVoicePref(val) {
+  try {
+    const v = String(val || '');
+    if (v) localStorage.setItem(TTS_VOICE_KEY, v);
+    else localStorage.removeItem(TTS_VOICE_KEY);
+  } catch (e) { /* 무시 */ }
+}
+
+function findVoiceByPref(pref) {
+  try {
+    const all = ('speechSynthesis' in window) ? speechSynthesis.getVoices() : [];
+    for (const v of (all || [])) {
+      if (v && (v.voiceURI === pref || v.name === pref)) return v;
+    }
+  } catch (e) { /* 무시 */ }
+  return null;
 }
 
 export function speak(text) {
@@ -46,12 +87,20 @@ export function speak(text) {
     if (!('speechSynthesis' in window) || !text) return;
     speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(text);
-    const v = pickKoreanVoice();
-    if (v) {
-      u.voice = v;
-      u.lang = v.lang || 'ko-KR';
-    } else {
+    const pref = getTtsVoicePref();
+    if (pref === 'system') {
+      // 예전 방식(v5 전): 목소리를 넣지 않고 언어만 정해 기기 기본 목소리 그대로 읽는다
       u.lang = 'ko-KR';
+    } else {
+      // 고른 목소리가 이 기기에 있으면 그것, 없거나 자동이면 기기 기본 한국어 목소리
+      const match = (pref && pref !== 'auto') ? findVoiceByPref(pref) : null;
+      const v = match || pickKoreanVoice();
+      if (v) {
+        u.voice = v;
+        u.lang = v.lang || 'ko-KR';
+      } else {
+        u.lang = 'ko-KR';
+      }
     }
     u.rate = 0.95;
     speechSynthesis.speak(u);
